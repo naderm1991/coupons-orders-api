@@ -26,7 +26,7 @@ npm install
 cp .env.example .env
 docker compose up -d          # PostgreSQL on localhost:5432 (not exposed to the network)
 npx prisma migrate deploy     # create the tables
-npm run start:dev             # API: http://localhost:3000/api/v1 · Swagger: http://localhost:3000/docs
+npm run start:dev             # try http://localhost:3000/api/v1/products · Swagger: http://localhost:3000/docs
 ```
 
 ## Tests
@@ -54,9 +54,9 @@ Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 ## Design notes
 
 - **Money is stored as integers in minor units of the shop currency (USD)** (`priceCents: 4999` = 49.99 USD), never as floats, so totals and discounts don't drift. A formatted `price` string is added to responses for display only. Orders will snapshot the currency and every amount at checkout (step 4). `priceCents` assumes a 2-decimal currency (USD, SAR, EGP); currencies like JPY (0) or KWD (3) would need a minor-unit factor.
-- **Versioned URLs** (`/api/v1`): a future breaking change can ship as `/api/v2` without breaking existing clients.
+- **Versioned URLs** (`/api/v1`) with NestJS URI versioning: every route defaults to v1, so a breaking change can add `@Version('2')` to one route and serve `/api/v2/...` next to the unchanged `/api/v1/...`.
 - **Validation and serialization are registered in `AppModule`** (`APP_PIPE`, `APP_INTERCEPTOR`), and the URL prefix in a shared `configureApp()`, so e2e tests run with exactly the same rules and URLs as the real app. `main.ts` only starts the app.
-- **E2e tests never touch development data**: they run against `coupons_orders_test`, which is rebuilt from the migrations before every run, and a guard refuses to run if the database name doesn't end in `_test`.
+- **E2e tests never touch development data**: they run against `coupons_orders_test`, which is rebuilt from the migrations before every run. `.env.test` overrides any `DATABASE_URL` already set in the shell, and a guard checks that the database name ends in `_test` **before** the reset and again before the tests.
 
 ## Roadmap
 

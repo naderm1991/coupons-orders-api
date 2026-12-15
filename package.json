@@ -17,8 +17,9 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "npm run db:test:reset && dotenv -e .env.test -- jest --config ./test/jest-e2e.json",
-    "db:test:reset": "dotenv -e .env.test -- prisma migrate reset --force --skip-seed"
+    "test:e2e": "npm run db:test:reset && dotenv -o -e .env.test -- jest --config ./test/jest-e2e.json",
+    "db:test:guard": "dotenv -o -e .env.test -- ts-node test/assert-test-db.ts",
+    "db:test:reset": "npm run db:test:guard && dotenv -o -e .env.test -- prisma migrate reset --force --skip-seed"
   },
   "dependencies": {
     "@nestjs/common": "^10.0.0",

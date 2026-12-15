@@ -503,6 +503,14 @@ describe('ProductsService', () => {
     service = moduleRef.get(ProductsService);
   });
 
+  it('create saves the DTO as-is and returns the new product', async () => {
+    const dto = { name: 'Coffee mug', priceCents: 4999, stock: 10 };
+    prismaMock.product.create.mockResolvedValue(mug);
+
+    await expect(service.create(dto)).resolves.toEqual(mug);
+    expect(prismaMock.product.create).toHaveBeenCalledWith({ data: dto });
+  });
+
   it('findAll asks for products ordered by id', async () => {
     prismaMock.product.findMany.mockResolvedValue([mug]);
 
@@ -565,7 +573,7 @@ describe('ProductsService', () => {
 ```
 
 ```bash
-npm test                    # 7 passed, no database needed
+npm test                    # 8 passed, no database needed
 ```
 
 - Shortcut for later features (coupons, orders): `nest g resource coupons` → choose "REST API" → generates module, controller, service, DTOs and entity in one go. You wrote them by hand once to learn what each does.
@@ -616,14 +624,18 @@ export class AppModule {}
 `src/app.setup.ts` (new): app-level settings shared by `main.ts` and the e2e tests:
 
 ```ts
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, VersioningType } from '@nestjs/common';
 
 // App-level settings that can't live in a module (Nest only sets them on the app).
 // Called by main.ts AND by the e2e tests, so tests use the same URLs as the real app.
 export function configureApp(app: INestApplication): void {
-  // Every route starts with /api/v1 (e.g. /api/v1/products).
-  // A future breaking change can ship as /api/v2 without breaking v1 clients.
-  app.setGlobalPrefix('api/v1');
+  // Every route starts with /api.
+  app.setGlobalPrefix('api');
+
+  // URI versioning: /api/v1/products. Routes are v1 unless they say otherwise,
+  // so a breaking change can later add @Version('2') to one route or controller
+  // and serve /api/v2/... next to the unchanged /api/v1/...
+  app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
 }
 ```
 
@@ -668,7 +680,7 @@ Run it:
 
 ```bash
 npm run build
-npm run start:dev                   # API: http://localhost:3000/api/v1 · Swagger: http://localhost:3000/docs
+npm run start:dev                   # try http://localhost:3000/api/v1/products · Swagger: http://localhost:3000/docs
 ```
 
 Try it from a second terminal:
@@ -700,19 +712,48 @@ npm install --save-dev dotenv-cli@7.4.2
 DATABASE_URL="postgresql://app:app@localhost:5432/coupons_orders_test?schema=public"
 ```
 
+`test/assert-test-db.ts` (new): the guard, checked on the database **name**:
+
+```ts
+// Safety net: refuse to touch a database whose NAME doesn't end in "_test".
+// Used twice:
+//   1. by `npm run db:test:reset`, BEFORE `prisma migrate reset` wipes anything
+//   2. by setup-e2e.ts, before the e2e tests run
+export function assertTestDatabase(url: string | undefined): void {
+  let dbName = '';
+  try {
+    dbName = new URL(url ?? '').pathname.slice(1); // "/coupons_orders_test" → "coupons_orders_test"
+  } catch {
+    // not a valid URL → dbName stays empty → refused below
+  }
+
+  if (!dbName.endsWith('_test')) {
+    throw new Error(
+      `Refusing to continue: database "${dbName || '(none)'}" is not a test database ` +
+        '(its name must end in "_test"). Run e2e tests with "npm run test:e2e", which loads .env.test.',
+    );
+  }
+}
+
+// When run directly (ts-node test/assert-test-db.ts), check the current DATABASE_URL.
+if (require.main === module) {
+  try {
+    assertTestDatabase(process.env.DATABASE_URL);
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exit(1);
+  }
+}
+```
+
 `test/setup-e2e.ts`:
 
 ```ts
 // Runs before the e2e tests (see jest-e2e.json "setupFiles").
-// Safety net: never run e2e tests against a database that isn't a test database.
-const url = process.env.DATABASE_URL ?? '';
+// Second safety net: the first one runs before the database reset (npm run db:test:guard).
+import { assertTestDatabase } from './assert-test-db';
 
-if (!url.includes('_test')) {
-  throw new Error(
-    `Refusing to run e2e tests: DATABASE_URL is not a test database (${url.replace(/\/\/.*@/, '//***@')}). ` +
-      'Run them with "npm run test:e2e", which loads .env.test.',
-  );
-}
+assertTestDatabase(process.env.DATABASE_URL);
 ```
 
 `test/jest-e2e.json` (replace the generated one):
@@ -737,12 +778,16 @@ if (!url.includes('_test')) {
 }
 ```
 
-In `package.json` → `"scripts"`, replace the `test:e2e` line with these two:
+In `package.json` → `"scripts"`, replace the `test:e2e` line with these three:
 
 ```json
-"test:e2e": "npm run db:test:reset && dotenv -e .env.test -- jest --config ./test/jest-e2e.json",
-"db:test:reset": "dotenv -e .env.test -- prisma migrate reset --force --skip-seed"
+"test:e2e": "npm run db:test:reset && dotenv -o -e .env.test -- jest --config ./test/jest-e2e.json",
+"db:test:guard": "dotenv -o -e .env.test -- ts-node test/assert-test-db.ts",
+"db:test:reset": "npm run db:test:guard && dotenv -o -e .env.test -- prisma migrate reset --force --skip-seed"
 ```
+
+- `-o` (override): `.env.test` wins even if your terminal already has a `DATABASE_URL` exported. Without it, dotenv keeps the shell's value, and the reset could wipe the dev database.
+- `db:test:guard` runs **before** `prisma migrate reset`, so a wrong URL stops before anything is deleted. `setup-e2e.ts` checks again before the tests.
 
 `test/products.e2e-spec.ts`:
 
@@ -753,7 +798,7 @@ import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 
-// Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix),
+// Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix + versioning),
 // so these tests prove global validation and serialization come from AppModule.
 describe('Products (e2e)', () => {
   let app: INestApplication;
@@ -764,7 +809,7 @@ describe('Products (e2e)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
-    configureApp(app); // same prefix as the real app
+    configureApp(app); // same prefix + versioning as the real app
     await app.init();
   });
 
@@ -785,6 +830,13 @@ describe('Products (e2e)', () => {
         'priceCents must be an integer number',
       ]),
     );
+  });
+
+  it('serves routes only under /api/v1 (old and unversioned paths are 404)', async () => {
+    const server = app.getHttpServer();
+    await request(server).get('/api/v1/products').expect(200);
+    await request(server).get('/products').expect(404);
+    await request(server).get('/api/products').expect(404);
   });
 
   it('returns 404 for a missing product', async () => {
@@ -824,7 +876,7 @@ npm run test:e2e             # resets coupons_orders_test, then e2e tests (Docke
 npx prisma studio            # optional: browse the data in the browser
 ```
 
-Expected on 2026-12-15: lint clean, unit tests 7 passed, e2e 3 passed.
+Expected on 2026-12-15: lint clean, unit tests 8 passed, e2e 4 passed.
 
 ## Step 14. Look at the data in DBeaver (optional)
 

@@ -42,6 +42,14 @@ describe('ProductsService', () => {
     service = moduleRef.get(ProductsService);
   });
 
+  it('create saves the DTO as-is and returns the new product', async () => {
+    const dto = { name: 'Coffee mug', priceCents: 4999, stock: 10 };
+    prismaMock.product.create.mockResolvedValue(mug);
+
+    await expect(service.create(dto)).resolves.toEqual(mug);
+    expect(prismaMock.product.create).toHaveBeenCalledWith({ data: dto });
+  });
+
   it('findAll asks for products ordered by id', async () => {
     prismaMock.product.findMany.mockResolvedValue([mug]);
 

@@ -4,7 +4,7 @@ import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 
-// Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix),
+// Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix + versioning),
 // so these tests prove global validation and serialization come from AppModule.
 describe('Products (e2e)', () => {
   let app: INestApplication;
@@ -15,7 +15,7 @@ describe('Products (e2e)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
-    configureApp(app); // same prefix as the real app
+    configureApp(app); // same prefix + versioning as the real app
     await app.init();
   });
 
@@ -36,6 +36,13 @@ describe('Products (e2e)', () => {
         'priceCents must be an integer number',
       ]),
     );
+  });
+
+  it('serves routes only under /api/v1 (old and unversioned paths are 404)', async () => {
+    const server = app.getHttpServer();
+    await request(server).get('/api/v1/products').expect(200);
+    await request(server).get('/products').expect(404);
+    await request(server).get('/api/products').expect(404);
   });
 
   it('returns 404 for a missing product', async () => {

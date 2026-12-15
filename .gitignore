@@ -1,0 +1,13 @@
+# dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# secrets (commit .env.example instead)
+.env
+
+# editor / OS
+.idea/
+.vscode/
+.DS_Store
+*.log

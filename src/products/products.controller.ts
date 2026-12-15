@@ -1,0 +1,71 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+} from '@nestjs/common';
+import {
+  ApiBadRequestResponse,
+  ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiTags,
+} from '@nestjs/swagger';
+import { CreateProductDto } from './dto/create-product.dto';
+import { UpdateProductDto } from './dto/update-product.dto';
+import { ProductEntity } from './entities/product.entity';
+import { ProductsService } from './products.service';
+
+// HTTP layer only: maps routes to service calls and wraps results in the response entity.
+// No business logic here.
+@ApiTags('products')
+@Controller('products')
+export class ProductsController {
+  constructor(private readonly productsService: ProductsService) {}
+
+  @Post()
+  @ApiCreatedResponse({ type: ProductEntity })
+  @ApiBadRequestResponse({ description: 'Invalid body' })
+  async create(@Body() dto: CreateProductDto): Promise<ProductEntity> {
+    return new ProductEntity(await this.productsService.create(dto));
+  }
+
+  @Get()
+  @ApiOkResponse({ type: ProductEntity, isArray: true })
+  async findAll(): Promise<ProductEntity[]> {
+    const products = await this.productsService.findAll();
+    return products.map((product) => new ProductEntity(product));
+  }
+
+  // ParseIntPipe turns "5" into 5, and returns 400 for "abc".
+  @Get(':id')
+  @ApiOkResponse({ type: ProductEntity })
+  @ApiNotFoundResponse({ description: 'Product not found' })
+  async findOne(@Param('id', ParseIntPipe) id: number): Promise<ProductEntity> {
+    return new ProductEntity(await this.productsService.findOne(id));
+  }
+
+  @Patch(':id')
+  @ApiOkResponse({ type: ProductEntity })
+  @ApiNotFoundResponse({ description: 'Product not found' })
+  async update(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateProductDto,
+  ): Promise<ProductEntity> {
+    return new ProductEntity(await this.productsService.update(id, dto));
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @ApiNoContentResponse({ description: 'Deleted' })
+  @ApiNotFoundResponse({ description: 'Product not found' })
+  remove(@Param('id', ParseIntPipe) id: number): Promise<void> {
+    return this.productsService.remove(id);
+  }
+}

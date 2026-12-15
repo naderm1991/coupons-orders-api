@@ -2,9 +2,10 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 
-// Builds the app from AppModule only (main.ts is NOT run), so these tests prove
-// that global validation and serialization come from AppModule.
+// Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix),
+// so these tests prove global validation and serialization come from AppModule.
 describe('Products (e2e)', () => {
   let app: INestApplication;
 
@@ -14,6 +15,7 @@ describe('Products (e2e)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
+    configureApp(app); // same prefix as the real app
     await app.init();
   });
 
@@ -23,7 +25,7 @@ describe('Products (e2e)', () => {
 
   it('rejects an invalid body with 400 (global ValidationPipe)', async () => {
     const res = await request(app.getHttpServer())
-      .post('/products')
+      .post('/api/v1/products')
       .send({ name: '', priceCents: 49.99, hack: 1 })
       .expect(400);
 
@@ -37,12 +39,14 @@ describe('Products (e2e)', () => {
   });
 
   it('returns 404 for a missing product', async () => {
-    await request(app.getHttpServer()).get('/products/999999').expect(404);
+    await request(app.getHttpServer())
+      .get('/api/v1/products/999999')
+      .expect(404);
   });
 
   it('creates a product with default stock 0 and a computed price (global ClassSerializerInterceptor)', async () => {
     const created = await request(app.getHttpServer())
-      .post('/products')
+      .post('/api/v1/products')
       .send({ name: 'Test pen', priceCents: 250 })
       .expect(201);
 
@@ -54,7 +58,7 @@ describe('Products (e2e)', () => {
     });
 
     const fetched = await request(app.getHttpServer())
-      .get(`/products/${created.body.id}`)
+      .get(`/api/v1/products/${created.body.id}`)
       .expect(200);
 
     expect(fetched.body.price).toBe('2.50');

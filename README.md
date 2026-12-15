@@ -13,7 +13,7 @@ A backend for a small online shop, built with **NestJS + TypeScript**: products,
 | Validation | class-validator DTOs + a global `ValidationPipe` |
 | Responses | entity classes + `ClassSerializerInterceptor` |
 | Docs | Swagger (OpenAPI) at `/docs` |
-| Tests | Jest + supertest e2e tests on a separate test database; unit tests for business rules come with coupons (step 3) |
+| Tests | Jest unit tests (services with a mocked Prisma); supertest e2e tests on a separate test database |
 
 ## Run it locally
 
@@ -24,9 +24,9 @@ git clone https://github.com/naderm1991/coupons-orders-api.git
 cd coupons-orders-api
 npm install
 cp .env.example .env
-docker compose up -d          # PostgreSQL on localhost:5432
+docker compose up -d          # PostgreSQL on localhost:5432 (not exposed to the network)
 npx prisma migrate deploy     # create the tables
-npm run start:dev             # http://localhost:3000/docs
+npm run start:dev             # API: http://localhost:3000/api/v1 · Swagger: http://localhost:3000/docs
 ```
 
 ## Tests
@@ -39,25 +39,28 @@ npm run lint
 
 ## API (so far)
 
+All routes are under **`/api/v1`**.
+
 | Method | Path | Result |
 |---|---|---|
-| POST | `/products` | 201 created, 400 invalid body |
-| GET | `/products` | 200 list |
-| GET | `/products/:id` | 200, 404 not found |
-| PATCH | `/products/:id` | 200, 400, 404 |
-| DELETE | `/products/:id` | 204, 404 |
+| POST | `/api/v1/products` | 201 created, 400 invalid body |
+| GET | `/api/v1/products` | 200 list |
+| GET | `/api/v1/products/:id` | 200, 404 not found |
+| PATCH | `/api/v1/products/:id` | 200, 400, 404 |
+| DELETE | `/api/v1/products/:id` | 204, 404 |
 
 Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 
 ## Design notes
 
-- **Money is stored as integer cents** (`priceCents: 4999` = 49.99), never as floats, so totals and discounts don't drift. A formatted `price` string is added to responses for display only.
-- **Validation and serialization are registered in `AppModule`** (`APP_PIPE`, `APP_INTERCEPTOR`), not in `main.ts`, so e2e tests run with exactly the same rules as the real app.
+- **Money is stored as integers in minor units of the shop currency (USD)** (`priceCents: 4999` = 49.99 USD), never as floats, so totals and discounts don't drift. A formatted `price` string is added to responses for display only. Orders will snapshot the currency and every amount at checkout (step 4). `priceCents` assumes a 2-decimal currency (USD, SAR, EGP); currencies like JPY (0) or KWD (3) would need a minor-unit factor.
+- **Versioned URLs** (`/api/v1`): a future breaking change can ship as `/api/v2` without breaking existing clients.
+- **Validation and serialization are registered in `AppModule`** (`APP_PIPE`, `APP_INTERCEPTOR`), and the URL prefix in a shared `configureApp()`, so e2e tests run with exactly the same rules and URLs as the real app. `main.ts` only starts the app.
 - **E2e tests never touch development data**: they run against `coupons_orders_test`, which is rebuilt from the migrations before every run, and a guard refuses to run if the database name doesn't end in `_test`.
 
 ## Roadmap
 
-- [x] 1. Products CRUD, PostgreSQL + Prisma, Swagger, validation, e2e tests
+- [x] 1. Products CRUD, PostgreSQL + Prisma, Swagger, validation, unit + e2e tests
 - [ ] 2. Auth: register / login with JWT, admin-only product changes
 - [ ] 3. Coupons: percentage or fixed, minimum order total, usage limit, expiry (unit-tested rules)
 - [ ] 4. Orders: stock check + coupon in one transaction; **two parallel orders on a coupon's last use → only one succeeds** (e2e test)

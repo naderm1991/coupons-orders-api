@@ -82,7 +82,7 @@ services:
       POSTGRES_PASSWORD: app
       POSTGRES_DB: coupons_orders
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"   # only this machine can connect
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -95,6 +95,8 @@ volumes:
   pgdata:
 ```
 
+- `"127.0.0.1:5432:5432"`: Postgres is reachable only from this machine, not from other devices on your network (`"5432:5432"` would listen on every network interface).
+
 Create `.env.example` (committed) and copy it to `.env` (secret, not committed):
 
 ```env
@@ -105,7 +107,7 @@ DATABASE_URL="postgresql://app:app@localhost:5432/coupons_orders?schema=public"
 ```bash
 cp .env.example .env
 docker compose up -d                # downloads postgres:16-alpine the first time
-docker compose ps                   # wait until STATUS shows "(healthy)"
+docker compose ps                   # wait until STATUS shows "(healthy)"; PORTS shows 127.0.0.1:5432->5432
 ```
 
 ## Step 5. Prisma (database toolkit)
@@ -454,9 +456,127 @@ import { ProductsService } from './products.service';
 export class ProductsModule {}
 ```
 
+Unit test with a fake Prisma, `src/products/products.service.spec.ts`:
+
+```ts
+import { NotFoundException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { Product } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { ProductsService } from './products.service';
+
+// Unit test: ProductsService alone, with a fake Prisma (no database).
+// Dependency injection makes this possible: the test gives Nest a fake
+// object to inject wherever PrismaService is asked for.
+describe('ProductsService', () => {
+  let service: ProductsService;
+
+  const prismaMock = {
+    product: {
+      create: jest.fn(),
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+    },
+  };
+
+  const mug: Product = {
+    id: 1,
+    name: 'Coffee mug',
+    priceCents: 4999,
+    stock: 10,
+    createdAt: new Date('2026-12-15T00:00:00Z'),
+    updatedAt: new Date('2026-12-15T00:00:00Z'),
+  };
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        ProductsService,
+        { provide: PrismaService, useValue: prismaMock }, // swap the real DB for the fake
+      ],
+    }).compile();
+
+    service = moduleRef.get(ProductsService);
+  });
+
+  it('findAll asks for products ordered by id', async () => {
+    prismaMock.product.findMany.mockResolvedValue([mug]);
+
+    await expect(service.findAll()).resolves.toEqual([mug]);
+    expect(prismaMock.product.findMany).toHaveBeenCalledWith({
+      orderBy: { id: 'asc' },
+    });
+  });
+
+  it('findOne returns the product when it exists', async () => {
+    prismaMock.product.findUnique.mockResolvedValue(mug);
+
+    await expect(service.findOne(1)).resolves.toEqual(mug);
+  });
+
+  it('findOne throws NotFoundException (404) when the product is missing', async () => {
+    prismaMock.product.findUnique.mockResolvedValue(null); // "DB found nothing"
+
+    await expect(service.findOne(999)).rejects.toThrow(NotFoundException);
+  });
+
+  it('update does not write when the product is missing', async () => {
+    prismaMock.product.findUnique.mockResolvedValue(null);
+
+    await expect(service.update(999, { stock: 5 })).rejects.toThrow(
+      NotFoundException,
+    );
+    expect(prismaMock.product.update).not.toHaveBeenCalled();
+  });
+
+  it('update changes only the sent fields', async () => {
+    prismaMock.product.findUnique.mockResolvedValue(mug);
+    prismaMock.product.update.mockResolvedValue({ ...mug, stock: 5 });
+
+    await expect(service.update(1, { stock: 5 })).resolves.toMatchObject({
+      stock: 5,
+    });
+    expect(prismaMock.product.update).toHaveBeenCalledWith({
+      where: { id: 1 },
+      data: { stock: 5 },
+    });
+  });
+
+  it('remove does not delete when the product is missing', async () => {
+    prismaMock.product.findUnique.mockResolvedValue(null);
+
+    await expect(service.remove(999)).rejects.toThrow(NotFoundException);
+    expect(prismaMock.product.delete).not.toHaveBeenCalled();
+  });
+
+  it('remove deletes an existing product', async () => {
+    prismaMock.product.findUnique.mockResolvedValue(mug);
+
+    await service.remove(1);
+    expect(prismaMock.product.delete).toHaveBeenCalledWith({
+      where: { id: 1 },
+    });
+  });
+});
+```
+
+```bash
+npm test                    # 7 passed, no database needed
+```
+
 - Shortcut for later features (coupons, orders): `nest g resource coupons` → choose "REST API" → generates module, controller, service, DTOs and entity in one go. You wrote them by hand once to learn what each does.
 
 ## Step 11. Wire everything up
+
+Delete the starter Hello World files (and their test), they are not part of the API:
+
+```bash
+rm src/app.controller.ts src/app.service.ts src/app.controller.spec.ts test/app.e2e-spec.ts
+```
 
 `src/app.module.ts` (replace the generated one):
 
@@ -467,18 +587,13 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
 import { PrismaModule } from './prisma/prisma.module';
 import { ProductsModule } from './products/products.module';
 
 // The root module: Nest starts here and loads every imported feature module.
 @Module({
   imports: [PrismaModule, ProductsModule],
-  controllers: [AppController],
   providers: [
-    AppService,
-
     // Global pipe: validate every request body against its DTO.
     // whitelist: drop fields the DTO does not declare.
     // forbidNonWhitelisted: return 400 if the client sends unknown fields.
@@ -496,6 +611,20 @@ import { ProductsModule } from './products/products.module';
   ],
 })
 export class AppModule {}
+```
+
+`src/app.setup.ts` (new): app-level settings shared by `main.ts` and the e2e tests:
+
+```ts
+import { INestApplication } from '@nestjs/common';
+
+// App-level settings that can't live in a module (Nest only sets them on the app).
+// Called by main.ts AND by the e2e tests, so tests use the same URLs as the real app.
+export function configureApp(app: INestApplication): void {
+  // Every route starts with /api/v1 (e.g. /api/v1/products).
+  // A future breaking change can ship as /api/v2 without breaking v1 clients.
+  app.setGlobalPrefix('api/v1');
+}
 ```
 
 `src/swagger.ts` (new):
@@ -521,12 +650,14 @@ export function setupSwagger(app: INestApplication): void {
 ```ts
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { configureApp } from './app.setup';
 import { setupSwagger } from './swagger';
 
 // Entry point: only starts the app. Global behaviour (validation, serialization,
 // later filters and guards) is registered in AppModule so tests get it too.
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  configureApp(app);
   setupSwagger(app);
   await app.listen(process.env.PORT ?? 3000);
 }
@@ -537,21 +668,21 @@ Run it:
 
 ```bash
 npm run build
-npm run start:dev                   # http://localhost:3000/docs → Swagger
+npm run start:dev                   # API: http://localhost:3000/api/v1 · Swagger: http://localhost:3000/docs
 ```
 
 Try it from a second terminal:
 
 ```bash
-curl -s -X POST localhost:3000/products -H 'content-type: application/json' \
+curl -s -X POST localhost:3000/api/v1/products -H 'content-type: application/json' \
   -d '{"name":"Coffee mug","priceCents":4999,"stock":10}'
 # → 201 {"id":1,"name":"Coffee mug","priceCents":4999,"stock":10,...,"price":"49.99"}
 
-curl -s -X POST localhost:3000/products -H 'content-type: application/json' \
+curl -s -X POST localhost:3000/api/v1/products -H 'content-type: application/json' \
   -d '{"name":"","priceCents":49.99,"hack":1}'
 # → 400 ["property hack should not exist","name should not be empty","priceCents must be an integer number"]
 
-curl -s localhost:3000/products/999
+curl -s localhost:3000/api/v1/products/999
 # → 404 {"message":"Product 999 not found",...}
 ```
 
@@ -620,9 +751,10 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 
-// Builds the app from AppModule only (main.ts is NOT run), so these tests prove
-// that global validation and serialization come from AppModule.
+// Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix),
+// so these tests prove global validation and serialization come from AppModule.
 describe('Products (e2e)', () => {
   let app: INestApplication;
 
@@ -632,6 +764,7 @@ describe('Products (e2e)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
+    configureApp(app); // same prefix as the real app
     await app.init();
   });
 
@@ -641,7 +774,7 @@ describe('Products (e2e)', () => {
 
   it('rejects an invalid body with 400 (global ValidationPipe)', async () => {
     const res = await request(app.getHttpServer())
-      .post('/products')
+      .post('/api/v1/products')
       .send({ name: '', priceCents: 49.99, hack: 1 })
       .expect(400);
 
@@ -655,12 +788,14 @@ describe('Products (e2e)', () => {
   });
 
   it('returns 404 for a missing product', async () => {
-    await request(app.getHttpServer()).get('/products/999999').expect(404);
+    await request(app.getHttpServer())
+      .get('/api/v1/products/999999')
+      .expect(404);
   });
 
   it('creates a product with default stock 0 and a computed price (global ClassSerializerInterceptor)', async () => {
     const created = await request(app.getHttpServer())
-      .post('/products')
+      .post('/api/v1/products')
       .send({ name: 'Test pen', priceCents: 250 })
       .expect(201);
 
@@ -672,7 +807,7 @@ describe('Products (e2e)', () => {
     });
 
     const fetched = await request(app.getHttpServer())
-      .get(`/products/${created.body.id}`)
+      .get(`/api/v1/products/${created.body.id}`)
       .expect(200);
 
     expect(fetched.body.price).toBe('2.50');
@@ -689,14 +824,12 @@ npm run test:e2e             # resets coupons_orders_test, then e2e tests (Docke
 npx prisma studio            # optional: browse the data in the browser
 ```
 
-Expected on 2026-12-15: lint clean, unit tests 1 passed, e2e 4 passed (3 products + the Hello World starter test).
+Expected on 2026-12-15: lint clean, unit tests 7 passed, e2e 3 passed.
 
 ## Step 14. Look at the data in DBeaver (optional)
 
 New Database Connection → **PostgreSQL** (standard driver) → Host `localhost`, Port `5432`, Database `coupons_orders`, User `app`, Password `app` → Test Connection → Finish. Table: Databases → coupons_orders → Schemas → public → Tables → **Product** → Data tab. In SQL, quote the name: `SELECT * FROM "Product";`
 
-## Still to do in step 1 (roadmap)
-- [ ] Bind Postgres to this machine only: `"127.0.0.1:5432:5432"` in `docker-compose.yml`
-- [ ] Delete the Hello World files (`app.controller.ts`, `app.service.ts`, `app.controller.spec.ts`, `test/app.e2e-spec.ts`) and remove them from `app.module.ts`
-- [ ] Unit test for `ProductsService` with a fake Prisma
-- [ ] First git commit + push to a personal GitHub repo
+## Step 1 is done
+
+Next: step 2 (auth: register / login with JWT, admin-only product changes).

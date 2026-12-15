@@ -1,99 +1,70 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Coupons & Orders API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+A backend for a small online shop, built with **NestJS + TypeScript**: products, coupons and orders, with **race-safe coupon usage** inside database transactions.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://coveralls.io/github/nestjs/nest?branch=master" target="_blank"><img src="https://coveralls.io/repos/github/nestjs/nest/badge.svg?branch=master#9" alt="Coverage" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+> **Status: work in progress.** Step 1 of 7 is done (products API). Auth, coupons and orders are next; see the roadmap below.
 
-## Description
+## Stack
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+| Part | Choice |
+|---|---|
+| Framework | NestJS 10, TypeScript |
+| Database | PostgreSQL 16 (Docker Compose), Prisma ORM |
+| Validation | class-validator DTOs + a global `ValidationPipe` |
+| Responses | entity classes + `ClassSerializerInterceptor` |
+| Docs | Swagger (OpenAPI) at `/docs` |
+| Tests | Jest + supertest e2e tests on a separate test database; unit tests for business rules come with coupons (step 3) |
 
-## Project setup
+## Run it locally
+
+Requirements: Node 20+, Docker.
 
 ```bash
-$ npm install
+git clone https://github.com/naderm1991/coupons-orders-api.git
+cd coupons-orders-api
+npm install
+cp .env.example .env
+docker compose up -d          # PostgreSQL on localhost:5432
+npx prisma migrate deploy     # create the tables
+npm run start:dev             # http://localhost:3000/docs
 ```
 
-## Compile and run the project
+## Tests
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+npm test                      # unit tests (no database)
+npm run test:e2e              # rebuilds the coupons_orders_test database, then runs e2e tests
+npm run lint
 ```
 
-## Run tests
+## API (so far)
 
-```bash
-# unit tests
-$ npm run test
+| Method | Path | Result |
+|---|---|---|
+| POST | `/products` | 201 created, 400 invalid body |
+| GET | `/products` | 200 list |
+| GET | `/products/:id` | 200, 404 not found |
+| PATCH | `/products/:id` | 200, 400, 404 |
+| DELETE | `/products/:id` | 204, 404 |
 
-# e2e tests
-$ npm run test:e2e
+Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 
-# test coverage
-$ npm run test:cov
-```
+## Design notes
 
-## Deployment
+- **Money is stored as integer cents** (`priceCents: 4999` = 49.99), never as floats, so totals and discounts don't drift. A formatted `price` string is added to responses for display only.
+- **Validation and serialization are registered in `AppModule`** (`APP_PIPE`, `APP_INTERCEPTOR`), not in `main.ts`, so e2e tests run with exactly the same rules as the real app.
+- **E2e tests never touch development data**: they run against `coupons_orders_test`, which is rebuilt from the migrations before every run, and a guard refuses to run if the database name doesn't end in `_test`.
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+## Roadmap
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+- [x] 1. Products CRUD, PostgreSQL + Prisma, Swagger, validation, e2e tests
+- [ ] 2. Auth: register / login with JWT, admin-only product changes
+- [ ] 3. Coupons: percentage or fixed, minimum order total, usage limit, expiry (unit-tested rules)
+- [ ] 4. Orders: stock check + coupon in one transaction; **two parallel orders on a coupon's last use → only one succeeds** (e2e test)
+- [ ] 5. Consistent error format, request logging, config validation
+- [ ] 6. GitHub Actions CI (lint + tests)
+- [ ] 7. Deploy with a public Swagger URL
 
-```bash
-$ npm install -g mau
-$ mau deploy
-```
+## Build guide
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+Every step from an empty folder to this project, with full file contents: [docs/build-guide.md](docs/build-guide.md).

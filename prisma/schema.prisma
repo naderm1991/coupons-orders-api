@@ -15,7 +15,7 @@ datasource db {
 
 model Product {
   id         Int      @id @default(autoincrement())
-  name       String
+  name       String   @db.VarChar(200) // same limit as the DTO (@MaxLength(200))
   priceCents Int      // money as whole cents: never a float
   stock      Int      @default(0)
   createdAt  DateTime @default(now())

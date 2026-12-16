@@ -3,7 +3,8 @@ import {
   Module,
   ValidationPipe,
 } from '@nestjs/common';
-import { APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { APP_FILTER, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
 import { PrismaModule } from './prisma/prisma.module';
 import { ProductsModule } from './products/products.module';
 
@@ -25,6 +26,10 @@ import { ProductsModule } from './products/products.module';
     // Global interceptor: shape every response through its entity class
     // (@Exclude / @Expose), like Laravel running an API Resource on the way out.
     { provide: APP_INTERCEPTOR, useClass: ClassSerializerInterceptor },
+
+    // Global filter: known Prisma errors → 404 / 409 instead of 500
+    // (record not found, duplicate unique value, foreign key still in use).
+    { provide: APP_FILTER, useClass: PrismaExceptionFilter },
   ],
 })
 export class AppModule {}

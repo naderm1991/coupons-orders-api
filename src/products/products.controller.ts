@@ -5,7 +5,6 @@ import {
   Get,
   HttpCode,
   Param,
-  ParseIntPipe,
   Patch,
   Post,
 } from '@nestjs/common';
@@ -17,6 +16,7 @@ import {
   ApiOkResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { ParseIdPipe } from '../common/pipes/parse-id.pipe';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { ProductEntity } from './entities/product.entity';
@@ -43,19 +43,21 @@ export class ProductsController {
     return products.map((product) => new ProductEntity(product));
   }
 
-  // ParseIntPipe turns "5" into 5, and returns 400 for "abc".
+  // ParseIdPipe turns "5" into 5, and returns 400 for "abc", "0" or ids too big for the column.
   @Get(':id')
   @ApiOkResponse({ type: ProductEntity })
+  @ApiBadRequestResponse({ description: 'Invalid id' })
   @ApiNotFoundResponse({ description: 'Product not found' })
-  async findOne(@Param('id', ParseIntPipe) id: number): Promise<ProductEntity> {
+  async findOne(@Param('id', ParseIdPipe) id: number): Promise<ProductEntity> {
     return new ProductEntity(await this.productsService.findOne(id));
   }
 
   @Patch(':id')
   @ApiOkResponse({ type: ProductEntity })
+  @ApiBadRequestResponse({ description: 'Invalid id or body' })
   @ApiNotFoundResponse({ description: 'Product not found' })
   async update(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', ParseIdPipe) id: number,
     @Body() dto: UpdateProductDto,
   ): Promise<ProductEntity> {
     return new ProductEntity(await this.productsService.update(id, dto));
@@ -64,8 +66,9 @@ export class ProductsController {
   @Delete(':id')
   @HttpCode(204)
   @ApiNoContentResponse({ description: 'Deleted' })
+  @ApiBadRequestResponse({ description: 'Invalid id' })
   @ApiNotFoundResponse({ description: 'Product not found' })
-  remove(@Param('id', ParseIntPipe) id: number): Promise<void> {
+  remove(@Param('id', ParseIdPipe) id: number): Promise<void> {
     return this.productsService.remove(id);
   }
 }

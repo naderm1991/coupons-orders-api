@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Product } from '@prisma/client';
+import { Prisma, Product } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductsService } from './products.service';
 
@@ -71,17 +71,7 @@ describe('ProductsService', () => {
     await expect(service.findOne(999)).rejects.toThrow(NotFoundException);
   });
 
-  it('update does not write when the product is missing', async () => {
-    prismaMock.product.findUnique.mockResolvedValue(null);
-
-    await expect(service.update(999, { stock: 5 })).rejects.toThrow(
-      NotFoundException,
-    );
-    expect(prismaMock.product.update).not.toHaveBeenCalled();
-  });
-
-  it('update changes only the sent fields', async () => {
-    prismaMock.product.findUnique.mockResolvedValue(mug);
+  it('update writes in one query (no separate existence check)', async () => {
     prismaMock.product.update.mockResolvedValue({ ...mug, stock: 5 });
 
     await expect(service.update(1, { stock: 5 })).resolves.toMatchObject({
@@ -91,21 +81,26 @@ describe('ProductsService', () => {
       where: { id: 1 },
       data: { stock: 5 },
     });
+    expect(prismaMock.product.findUnique).not.toHaveBeenCalled();
   });
 
-  it('remove does not delete when the product is missing', async () => {
-    prismaMock.product.findUnique.mockResolvedValue(null);
+  it('update passes Prisma\'s "not found" error on (the global filter turns it into 404)', async () => {
+    const notFound = new Prisma.PrismaClientKnownRequestError('not found', {
+      code: 'P2025',
+      clientVersion: 'test',
+    });
+    prismaMock.product.update.mockRejectedValue(notFound);
 
-    await expect(service.remove(999)).rejects.toThrow(NotFoundException);
-    expect(prismaMock.product.delete).not.toHaveBeenCalled();
+    await expect(service.update(999, { stock: 5 })).rejects.toBe(notFound);
   });
 
-  it('remove deletes an existing product', async () => {
-    prismaMock.product.findUnique.mockResolvedValue(mug);
+  it('remove deletes in one query', async () => {
+    prismaMock.product.delete.mockResolvedValue(mug);
 
     await service.remove(1);
     expect(prismaMock.product.delete).toHaveBeenCalledWith({
       where: { id: 1 },
     });
+    expect(prismaMock.product.findUnique).not.toHaveBeenCalled();
   });
 });

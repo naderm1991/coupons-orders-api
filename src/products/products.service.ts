@@ -25,13 +25,13 @@ export class ProductsService {
     return product;
   }
 
-  async update(id: number, dto: UpdateProductDto) {
-    await this.findOne(id); // 404 if it does not exist
+  // One query each: no "check, then write" race. If the row is missing,
+  // Prisma throws P2025 and the global PrismaExceptionFilter returns 404.
+  update(id: number, dto: UpdateProductDto) {
     return this.prisma.product.update({ where: { id }, data: dto });
   }
 
-  async remove(id: number) {
-    await this.findOne(id);
+  async remove(id: number): Promise<void> {
     await this.prisma.product.delete({ where: { id } });
   }
 }

@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { PrismaService } from '../src/prisma/prisma.service';
 
 // Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix + versioning),
 // so these tests prove global validation and serialization come from AppModule.
@@ -69,5 +70,126 @@ describe('Products (e2e)', () => {
       .expect(200);
 
     expect(fetched.body.price).toBe('2.50');
+  });
+  describe('bad input is a 400, never a 500', () => {
+    it.each([
+      ['null name', { name: null, priceCents: 100 }],
+      ['null stock', { name: 'Pen', priceCents: 100, stock: null }],
+      [
+        'price too big for the column',
+        { name: 'X', priceCents: 3_000_000_000 },
+      ],
+      [
+        'stock too big for the column',
+        { name: 'X', priceCents: 1, stock: 1e12 },
+      ],
+      ['name over 200 characters', { name: 'a'.repeat(201), priceCents: 1 }],
+    ])('POST with %s → 400', async (_, body) => {
+      await request(app.getHttpServer())
+        .post('/api/v1/products')
+        .send(body)
+        .expect(400);
+    });
+
+    it.each(['0', 'abc', '99999999999'])(
+      'GET with id "%s" → 400',
+      async (id) => {
+        await request(app.getHttpServer())
+          .get(`/api/v1/products/${id}`)
+          .expect(400);
+      },
+    );
+
+    it('PATCH with {"name": null} → 400', async () => {
+      await request(app.getHttpServer())
+        .patch('/api/v1/products/1')
+        .send({ name: null })
+        .expect(400);
+    });
+  });
+
+  describe('update and delete', () => {
+    let id: number;
+
+    beforeAll(async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/products')
+        .send({ name: 'Mug to change', priceCents: 1000, stock: 3 })
+        .expect(201);
+      id = res.body.id;
+    });
+
+    it('PATCH changes only the sent fields → 200', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/api/v1/products/${id}`)
+        .send({ stock: 12 })
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        id,
+        name: 'Mug to change',
+        priceCents: 1000,
+        stock: 12,
+        price: '10.00',
+      });
+    });
+
+    it('PATCH a missing product → 404 (Prisma P2025 via the global filter)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch('/api/v1/products/999999')
+        .send({ stock: 1 })
+        .expect(404);
+
+      expect(res.body.message).toBe('Product not found');
+    });
+
+    it('DELETE → 204, then the product is gone (404)', async () => {
+      await request(app.getHttpServer())
+        .delete(`/api/v1/products/${id}`)
+        .expect(204);
+      await request(app.getHttpServer())
+        .get(`/api/v1/products/${id}`)
+        .expect(404);
+    });
+
+    it('DELETE a missing product → 404, not 500', async () => {
+      await request(app.getHttpServer())
+        .delete(`/api/v1/products/${id}`)
+        .expect(404);
+    });
+
+    it('two DELETEs at the same time → one 204 and one 404 (no 500)', async () => {
+      const created = await request(app.getHttpServer())
+        .post('/api/v1/products')
+        .send({ name: 'Race mug', priceCents: 500 })
+        .expect(201);
+      const url = `/api/v1/products/${created.body.id}`;
+
+      const statuses = (
+        await Promise.all([
+          request(app.getHttpServer()).delete(url),
+          request(app.getHttpServer()).delete(url),
+        ])
+      )
+        .map((res) => res.status)
+        .sort();
+
+      expect(statuses).toEqual([204, 404]);
+    });
+  });
+
+  it('the database itself refuses negative stock (CHECK constraint)', async () => {
+    const prisma = app.get(PrismaService);
+    const product = await prisma.product.create({
+      data: { name: 'Check test', priceCents: 100 },
+    });
+
+    // Skips the DTO on purpose: goes straight to the database.
+    await expect(
+      prisma.product.update({
+        where: { id: product.id },
+        data: { stock: { decrement: 1 } },
+      }),
+    ).rejects.toThrow(/Product_stock_non_negative/);
   });
 });

@@ -118,7 +118,7 @@ npm install @prisma/client@5.22.0
 npx prisma init --datasource-provider postgresql   # creates prisma/schema.prisma (and a .env if missing)
 ```
 
-Replace `prisma/schema.prisma` with:
+Replace `prisma/schema.prisma` with (Step 13 later limits `name` to 200 characters):
 
 ```prisma
 // This is your Prisma schema file,
@@ -867,7 +867,748 @@ describe('Products (e2e)', () => {
 });
 ```
 
-## Step 13. Check everything
+## Step 13. Hardening: bad input is a 400, never a 500
+
+A code review found requests that crashed with **500** instead of a clear 4xx: `null` in a PATCH, numbers too big for an `INTEGER` column, huge ids, and a race between two DELETEs. This step fixes them at 4 levels: DTO, id pipe, a global Prisma error filter, and database constraints.
+
+```bash
+mkdir -p src/common/pipes src/common/filters
+npm i -D @types/express@^4.17.21     # match Express 4, which NestJS 10 runs on
+```
+
+`src/common/constants.ts` (new):
+
+```ts
+// Largest value a Postgres INTEGER (INT4, 32-bit signed) column can hold.
+// Used to reject too-large numbers with a 400 before they reach the database.
+export const MAX_INT32 = 2_147_483_647;
+```
+
+`src/products/dto/create-product.dto.ts` (replace): `@Max` on numbers, and `stock` is optional but **not nullable**:
+
+```ts
+import { ApiProperty } from '@nestjs/swagger';
+import {
+  IsInt,
+  IsNotEmpty,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  ValidateIf,
+} from 'class-validator';
+import { MAX_INT32 } from '../../common/constants';
+
+// The shape of the request body for POST /api/v1/products.
+// The global ValidationPipe (registered in app.module.ts) checks these rules before the controller runs.
+export class CreateProductDto {
+  @ApiProperty({ example: 'Coffee mug' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  name: string;
+
+  @ApiProperty({ example: 4999, description: 'Price in cents (4999 = 49.99)' })
+  @IsInt()
+  @Min(0)
+  @Max(MAX_INT32) // the INTEGER column's limit: bigger numbers would be a 500
+  priceCents: number;
+
+  @ApiProperty({ example: 10, required: false, default: 0 })
+  // Optional, but NOT nullable: skip the checks only when the field is missing.
+  // (@IsOptional() would also let null through, and the column can't be null.)
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(MAX_INT32)
+  stock?: number;
+}
+```
+
+`src/products/dto/update-product.dto.ts` (replace):
+
+```ts
+import { PartialType } from '@nestjs/swagger';
+import { CreateProductDto } from './create-product.dto';
+
+// Same fields and rules as create, but every field is optional (for PATCH).
+// skipNullProperties: false → a missing field is skipped, but null is still
+// validated (and rejected): {"name": null} is a 400, not a database error.
+export class UpdateProductDto extends PartialType(CreateProductDto, {
+  skipNullProperties: false,
+}) {}
+```
+
+`src/common/pipes/parse-id.pipe.ts` (new): replaces `ParseIntPipe` for ids:
+
+```ts
+import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+import { MAX_INT32 } from '../constants';
+
+// Like ParseIntPipe, but only accepts ids that can exist in an INTEGER id column:
+// whole numbers from 1 to 2147483647. Anything else is a 400, not a database error (500).
+@Injectable()
+export class ParseIdPipe implements PipeTransform<string, number> {
+  transform(value: string): number {
+    const id = Number(value);
+
+    if (!/^\d+$/.test(value) || id < 1 || id > MAX_INT32) {
+      throw new BadRequestException(
+        `id must be a whole number from 1 to ${MAX_INT32}`,
+      );
+    }
+    return id;
+  }
+}
+```
+
+`src/common/filters/prisma-exception.filter.ts` (new):
+
+```ts
+import {
+  ArgumentsHost,
+  Catch,
+  ConflictException,
+  HttpException,
+  NotFoundException,
+} from '@nestjs/common';
+import { BaseExceptionFilter } from '@nestjs/core';
+import { Prisma } from '@prisma/client';
+
+// Turns known Prisma errors into proper HTTP responses instead of a 500.
+// Registered globally in AppModule (APP_FILTER), so every module gets it.
+// Error codes: https://www.prisma.io/docs/orm/reference/error-reference
+@Catch(Prisma.PrismaClientKnownRequestError)
+export class PrismaExceptionFilter extends BaseExceptionFilter {
+  catch(error: Prisma.PrismaClientKnownRequestError, host: ArgumentsHost) {
+    const httpError = this.toHttpException(error);
+
+    // Known code → send the 404/409; unknown code → Nest's default 500.
+    super.catch(httpError ?? error, host);
+  }
+
+  private toHttpException(
+    error: Prisma.PrismaClientKnownRequestError,
+  ): HttpException | null {
+    const model = (error.meta?.modelName as string | undefined) ?? 'Record';
+
+    switch (error.code) {
+      case 'P2025': // record to update/delete was not found
+        return new NotFoundException(`${model} not found`);
+      case 'P2002': // unique constraint failed (e.g. an email that already exists)
+        return new ConflictException(
+          `${model} with this ${String(error.meta?.target ?? 'value')} already exists`,
+        );
+      case 'P2003': // foreign key constraint failed (e.g. deleting a product used by an order)
+        return new ConflictException(
+          `${model} is still referenced by other records`,
+        );
+      default:
+        return null;
+    }
+  }
+}
+```
+
+`src/app.module.ts` (replace): registers the filter with `APP_FILTER`:
+
+```ts
+import {
+  ClassSerializerInterceptor,
+  Module,
+  ValidationPipe,
+} from '@nestjs/common';
+import { APP_FILTER, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
+import { PrismaModule } from './prisma/prisma.module';
+import { ProductsModule } from './products/products.module';
+
+// The root module: Nest starts here and loads every imported feature module.
+@Module({
+  imports: [PrismaModule, ProductsModule],
+  providers: [
+    // Global pipe: validate every request body against its DTO.
+    // whitelist: drop fields the DTO does not declare.
+    // forbidNonWhitelisted: return 400 if the client sends unknown fields.
+    {
+      provide: APP_PIPE,
+      useValue: new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }),
+    },
+
+    // Global interceptor: shape every response through its entity class
+    // (@Exclude / @Expose), like Laravel running an API Resource on the way out.
+    { provide: APP_INTERCEPTOR, useClass: ClassSerializerInterceptor },
+
+    // Global filter: known Prisma errors → 404 / 409 instead of 500
+    // (record not found, duplicate unique value, foreign key still in use).
+    { provide: APP_FILTER, useClass: PrismaExceptionFilter },
+  ],
+})
+export class AppModule {}
+```
+
+`src/products/products.service.ts` (replace): `update` and `remove` are one query each; a missing row becomes 404 through the filter:
+
+```ts
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+import { CreateProductDto } from './dto/create-product.dto';
+import { UpdateProductDto } from './dto/update-product.dto';
+
+// Business logic and database access for products. No HTTP details here.
+@Injectable()
+export class ProductsService {
+  // Dependency injection: Nest passes in the shared PrismaService.
+  constructor(private readonly prisma: PrismaService) {}
+
+  create(dto: CreateProductDto) {
+    return this.prisma.product.create({ data: dto });
+  }
+
+  findAll() {
+    return this.prisma.product.findMany({ orderBy: { id: 'asc' } });
+  }
+
+  async findOne(id: number) {
+    const product = await this.prisma.product.findUnique({ where: { id } });
+    if (!product) {
+      throw new NotFoundException(`Product ${id} not found`);
+    }
+    return product;
+  }
+
+  // One query each: no "check, then write" race. If the row is missing,
+  // Prisma throws P2025 and the global PrismaExceptionFilter returns 404.
+  update(id: number, dto: UpdateProductDto) {
+    return this.prisma.product.update({ where: { id }, data: dto });
+  }
+
+  async remove(id: number): Promise<void> {
+    await this.prisma.product.delete({ where: { id } });
+  }
+}
+```
+
+`src/products/products.controller.ts` (replace): `ParseIdPipe` instead of `ParseIntPipe`:
+
+```ts
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+} from '@nestjs/common';
+import {
+  ApiBadRequestResponse,
+  ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiTags,
+} from '@nestjs/swagger';
+import { ParseIdPipe } from '../common/pipes/parse-id.pipe';
+import { CreateProductDto } from './dto/create-product.dto';
+import { UpdateProductDto } from './dto/update-product.dto';
+import { ProductEntity } from './entities/product.entity';
+import { ProductsService } from './products.service';
+
+// HTTP layer only: maps routes to service calls and wraps results in the response entity.
+// No business logic here.
+@ApiTags('products')
+@Controller('products')
+export class ProductsController {
+  constructor(private readonly productsService: ProductsService) {}
+
+  @Post()
+  @ApiCreatedResponse({ type: ProductEntity })
+  @ApiBadRequestResponse({ description: 'Invalid body' })
+  async create(@Body() dto: CreateProductDto): Promise<ProductEntity> {
+    return new ProductEntity(await this.productsService.create(dto));
+  }
+
+  @Get()
+  @ApiOkResponse({ type: ProductEntity, isArray: true })
+  async findAll(): Promise<ProductEntity[]> {
+    const products = await this.productsService.findAll();
+    return products.map((product) => new ProductEntity(product));
+  }
+
+  // ParseIdPipe turns "5" into 5, and returns 400 for "abc", "0" or ids too big for the column.
+  @Get(':id')
+  @ApiOkResponse({ type: ProductEntity })
+  @ApiBadRequestResponse({ description: 'Invalid id' })
+  @ApiNotFoundResponse({ description: 'Product not found' })
+  async findOne(@Param('id', ParseIdPipe) id: number): Promise<ProductEntity> {
+    return new ProductEntity(await this.productsService.findOne(id));
+  }
+
+  @Patch(':id')
+  @ApiOkResponse({ type: ProductEntity })
+  @ApiBadRequestResponse({ description: 'Invalid id or body' })
+  @ApiNotFoundResponse({ description: 'Product not found' })
+  async update(
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: UpdateProductDto,
+  ): Promise<ProductEntity> {
+    return new ProductEntity(await this.productsService.update(id, dto));
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @ApiNoContentResponse({ description: 'Deleted' })
+  @ApiBadRequestResponse({ description: 'Invalid id' })
+  @ApiNotFoundResponse({ description: 'Product not found' })
+  remove(@Param('id', ParseIdPipe) id: number): Promise<void> {
+    return this.productsService.remove(id);
+  }
+}
+```
+
+### Database constraints
+
+In `prisma/schema.prisma`, change the `name` line to:
+
+```prisma
+  name       String   @db.VarChar(200) // same limit as the DTO (@MaxLength(200))
+```
+
+Create the migration without applying it, so you can add CHECK rules by hand (`schema.prisma` can't express them):
+
+```bash
+npx prisma migrate dev --create-only --name add_products_constraints
+```
+
+> If Prisma says the environment is "non-interactive", create the folder yourself: `prisma/migrations/<UTC timestamp>_add_products_constraints/migration.sql`.
+
+`prisma/migrations/20261215181138_add_products_constraints/migration.sql`:
+
+```sql
+-- AlterTable: name limited to 200 characters, the same rule as the DTO (@MaxLength(200)).
+ALTER TABLE "Product" ALTER COLUMN "name" SET DATA TYPE VARCHAR(200);
+
+-- Added by hand (schema.prisma can't express CHECK constraints).
+-- The database itself refuses negative money or stock, even for writes that skip the DTO
+-- (scripts, seeds, or a later "stock - quantity" in orders).
+ALTER TABLE "Product" ADD CONSTRAINT "Product_priceCents_non_negative" CHECK ("priceCents" >= 0);
+ALTER TABLE "Product" ADD CONSTRAINT "Product_stock_non_negative" CHECK ("stock" >= 0);
+```
+
+```bash
+npx prisma migrate deploy      # apply it (data is kept)
+npx prisma migrate status      # "Database schema is up to date!"
+```
+
+### Tests
+
+`src/common/pipes/parse-id.pipe.spec.ts` (new):
+
+```ts
+import { BadRequestException } from '@nestjs/common';
+import { ParseIdPipe } from './parse-id.pipe';
+
+describe('ParseIdPipe', () => {
+  const pipe = new ParseIdPipe();
+
+  it.each([
+    ['1', 1],
+    ['42', 42],
+    ['2147483647', 2147483647], // largest INTEGER
+  ])('accepts %s', (input, expected) => {
+    expect(pipe.transform(input)).toBe(expected);
+  });
+
+  it.each(['0', '-1', 'abc', '1.5', '1e3', '', '2147483648', '99999999999'])(
+    'rejects "%s" with 400',
+    (input) => {
+      expect(() => pipe.transform(input)).toThrow(BadRequestException);
+    },
+  );
+});
+```
+
+`src/common/filters/prisma-exception.filter.spec.ts` (new):
+
+```ts
+import { ArgumentsHost, HttpStatus } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaExceptionFilter } from './prisma-exception.filter';
+
+// Unit test: feed the filter a fake Prisma error and a fake HTTP response,
+// then check which status code and message it sends.
+describe('PrismaExceptionFilter', () => {
+  const prismaError = (code: string, meta?: Record<string, unknown>) =>
+    new Prisma.PrismaClientKnownRequestError('prisma error', {
+      code,
+      clientVersion: 'test',
+      meta,
+    });
+
+  function run(error: Prisma.PrismaClientKnownRequestError) {
+    const reply = jest.fn();
+    // Fake HTTP adapter: BaseExceptionFilter sends the response through it.
+    const httpAdapter = {
+      reply,
+      isHeadersSent: () => false,
+      end: jest.fn(),
+    };
+    const filter = new PrismaExceptionFilter(httpAdapter as never);
+    const host = {
+      getArgByIndex: () => ({}),
+      switchToHttp: () => ({ getResponse: () => ({}) }),
+    } as unknown as ArgumentsHost;
+
+    filter.catch(error, host);
+    const [, body, status] = reply.mock.calls[0];
+    return { status, body };
+  }
+
+  it('P2025 (record not found) → 404', () => {
+    const { status, body } = run(
+      prismaError('P2025', { modelName: 'Product' }),
+    );
+    expect(status).toBe(HttpStatus.NOT_FOUND);
+    expect(body.message).toBe('Product not found');
+  });
+
+  it('P2002 (unique value already used) → 409', () => {
+    const { status } = run(
+      prismaError('P2002', { modelName: 'User', target: ['email'] }),
+    );
+    expect(status).toBe(HttpStatus.CONFLICT);
+  });
+
+  it('P2003 (foreign key still in use) → 409', () => {
+    const { status } = run(prismaError('P2003', { modelName: 'Product' }));
+    expect(status).toBe(HttpStatus.CONFLICT);
+  });
+
+  it('unknown Prisma codes stay a 500 (no details leaked)', () => {
+    const { status, body } = run(prismaError('P1001'));
+    expect(status).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
+    expect(body.message).toBe('Internal server error');
+  });
+});
+```
+
+`src/products/products.service.spec.ts` (replace):
+
+```ts
+import { NotFoundException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { Prisma, Product } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { ProductsService } from './products.service';
+
+// Unit test: ProductsService alone, with a fake Prisma (no database).
+// Dependency injection makes this possible: the test gives Nest a fake
+// object to inject wherever PrismaService is asked for.
+describe('ProductsService', () => {
+  let service: ProductsService;
+
+  const prismaMock = {
+    product: {
+      create: jest.fn(),
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+    },
+  };
+
+  const mug: Product = {
+    id: 1,
+    name: 'Coffee mug',
+    priceCents: 4999,
+    stock: 10,
+    createdAt: new Date('2026-12-15T00:00:00Z'),
+    updatedAt: new Date('2026-12-15T00:00:00Z'),
+  };
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        ProductsService,
+        { provide: PrismaService, useValue: prismaMock }, // swap the real DB for the fake
+      ],
+    }).compile();
+
+    service = moduleRef.get(ProductsService);
+  });
+
+  it('create saves the DTO as-is and returns the new product', async () => {
+    const dto = { name: 'Coffee mug', priceCents: 4999, stock: 10 };
+    prismaMock.product.create.mockResolvedValue(mug);
+
+    await expect(service.create(dto)).resolves.toEqual(mug);
+    expect(prismaMock.product.create).toHaveBeenCalledWith({ data: dto });
+  });
+
+  it('findAll asks for products ordered by id', async () => {
+    prismaMock.product.findMany.mockResolvedValue([mug]);
+
+    await expect(service.findAll()).resolves.toEqual([mug]);
+    expect(prismaMock.product.findMany).toHaveBeenCalledWith({
+      orderBy: { id: 'asc' },
+    });
+  });
+
+  it('findOne returns the product when it exists', async () => {
+    prismaMock.product.findUnique.mockResolvedValue(mug);
+
+    await expect(service.findOne(1)).resolves.toEqual(mug);
+  });
+
+  it('findOne throws NotFoundException (404) when the product is missing', async () => {
+    prismaMock.product.findUnique.mockResolvedValue(null); // "DB found nothing"
+
+    await expect(service.findOne(999)).rejects.toThrow(NotFoundException);
+  });
+
+  it('update writes in one query (no separate existence check)', async () => {
+    prismaMock.product.update.mockResolvedValue({ ...mug, stock: 5 });
+
+    await expect(service.update(1, { stock: 5 })).resolves.toMatchObject({
+      stock: 5,
+    });
+    expect(prismaMock.product.update).toHaveBeenCalledWith({
+      where: { id: 1 },
+      data: { stock: 5 },
+    });
+    expect(prismaMock.product.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('update passes Prisma\'s "not found" error on (the global filter turns it into 404)', async () => {
+    const notFound = new Prisma.PrismaClientKnownRequestError('not found', {
+      code: 'P2025',
+      clientVersion: 'test',
+    });
+    prismaMock.product.update.mockRejectedValue(notFound);
+
+    await expect(service.update(999, { stock: 5 })).rejects.toBe(notFound);
+  });
+
+  it('remove deletes in one query', async () => {
+    prismaMock.product.delete.mockResolvedValue(mug);
+
+    await service.remove(1);
+    expect(prismaMock.product.delete).toHaveBeenCalledWith({
+      where: { id: 1 },
+    });
+    expect(prismaMock.product.findUnique).not.toHaveBeenCalled();
+  });
+});
+```
+
+`test/products.e2e-spec.ts` (replace):
+
+```ts
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import * as request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
+import { PrismaService } from '../src/prisma/prisma.service';
+
+// Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix + versioning),
+// so these tests prove global validation and serialization come from AppModule.
+describe('Products (e2e)', () => {
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    configureApp(app); // same prefix + versioning as the real app
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('rejects an invalid body with 400 (global ValidationPipe)', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/products')
+      .send({ name: '', priceCents: 49.99, hack: 1 })
+      .expect(400);
+
+    expect(res.body.message).toEqual(
+      expect.arrayContaining([
+        'property hack should not exist',
+        'name should not be empty',
+        'priceCents must be an integer number',
+      ]),
+    );
+  });
+
+  it('serves routes only under /api/v1 (old and unversioned paths are 404)', async () => {
+    const server = app.getHttpServer();
+    await request(server).get('/api/v1/products').expect(200);
+    await request(server).get('/products').expect(404);
+    await request(server).get('/api/products').expect(404);
+  });
+
+  it('returns 404 for a missing product', async () => {
+    await request(app.getHttpServer())
+      .get('/api/v1/products/999999')
+      .expect(404);
+  });
+
+  it('creates a product with default stock 0 and a computed price (global ClassSerializerInterceptor)', async () => {
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/products')
+      .send({ name: 'Test pen', priceCents: 250 })
+      .expect(201);
+
+    expect(created.body).toMatchObject({
+      name: 'Test pen',
+      priceCents: 250,
+      stock: 0,
+      price: '2.50',
+    });
+
+    const fetched = await request(app.getHttpServer())
+      .get(`/api/v1/products/${created.body.id}`)
+      .expect(200);
+
+    expect(fetched.body.price).toBe('2.50');
+  });
+  describe('bad input is a 400, never a 500', () => {
+    it.each([
+      ['null name', { name: null, priceCents: 100 }],
+      ['null stock', { name: 'Pen', priceCents: 100, stock: null }],
+      [
+        'price too big for the column',
+        { name: 'X', priceCents: 3_000_000_000 },
+      ],
+      [
+        'stock too big for the column',
+        { name: 'X', priceCents: 1, stock: 1e12 },
+      ],
+      ['name over 200 characters', { name: 'a'.repeat(201), priceCents: 1 }],
+    ])('POST with %s → 400', async (_, body) => {
+      await request(app.getHttpServer())
+        .post('/api/v1/products')
+        .send(body)
+        .expect(400);
+    });
+
+    it.each(['0', 'abc', '99999999999'])(
+      'GET with id "%s" → 400',
+      async (id) => {
+        await request(app.getHttpServer())
+          .get(`/api/v1/products/${id}`)
+          .expect(400);
+      },
+    );
+
+    it('PATCH with {"name": null} → 400', async () => {
+      await request(app.getHttpServer())
+        .patch('/api/v1/products/1')
+        .send({ name: null })
+        .expect(400);
+    });
+  });
+
+  describe('update and delete', () => {
+    let id: number;
+
+    beforeAll(async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/products')
+        .send({ name: 'Mug to change', priceCents: 1000, stock: 3 })
+        .expect(201);
+      id = res.body.id;
+    });
+
+    it('PATCH changes only the sent fields → 200', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/api/v1/products/${id}`)
+        .send({ stock: 12 })
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        id,
+        name: 'Mug to change',
+        priceCents: 1000,
+        stock: 12,
+        price: '10.00',
+      });
+    });
+
+    it('PATCH a missing product → 404 (Prisma P2025 via the global filter)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch('/api/v1/products/999999')
+        .send({ stock: 1 })
+        .expect(404);
+
+      expect(res.body.message).toBe('Product not found');
+    });
+
+    it('DELETE → 204, then the product is gone (404)', async () => {
+      await request(app.getHttpServer())
+        .delete(`/api/v1/products/${id}`)
+        .expect(204);
+      await request(app.getHttpServer())
+        .get(`/api/v1/products/${id}`)
+        .expect(404);
+    });
+
+    it('DELETE a missing product → 404, not 500', async () => {
+      await request(app.getHttpServer())
+        .delete(`/api/v1/products/${id}`)
+        .expect(404);
+    });
+
+    it('two DELETEs at the same time → one 204 and one 404 (no 500)', async () => {
+      const created = await request(app.getHttpServer())
+        .post('/api/v1/products')
+        .send({ name: 'Race mug', priceCents: 500 })
+        .expect(201);
+      const url = `/api/v1/products/${created.body.id}`;
+
+      const statuses = (
+        await Promise.all([
+          request(app.getHttpServer()).delete(url),
+          request(app.getHttpServer()).delete(url),
+        ])
+      )
+        .map((res) => res.status)
+        .sort();
+
+      expect(statuses).toEqual([204, 404]);
+    });
+  });
+
+  it('the database itself refuses negative stock (CHECK constraint)', async () => {
+    const prisma = app.get(PrismaService);
+    const product = await prisma.product.create({
+      data: { name: 'Check test', priceCents: 100 },
+    });
+
+    // Skips the DTO on purpose: goes straight to the database.
+    await expect(
+      prisma.product.update({
+        where: { id: product.id },
+        data: { stock: { decrement: 1 } },
+      }),
+    ).rejects.toThrow(/Product_stock_non_negative/);
+  });
+});
+```
+
+## Step 14. Check everything
 
 ```bash
 npm run lint                 # no errors
@@ -876,9 +1617,9 @@ npm run test:e2e             # resets coupons_orders_test, then e2e tests (Docke
 npx prisma studio            # optional: browse the data in the browser
 ```
 
-Expected on 2026-12-15: lint clean, unit tests 8 passed, e2e 4 passed.
+Expected on 2026-12-15: lint clean, unit tests 22 passed, e2e 19 passed.
 
-## Step 14. Look at the data in DBeaver (optional)
+## Step 15. Look at the data in DBeaver (optional)
 
 New Database Connection → **PostgreSQL** (standard driver) → Host `localhost`, Port `5432`, Database `coupons_orders`, User `app`, Password `app` → Test Connection → Finish. Table: Databases → coupons_orders → Schemas → public → Tables → **Product** → Data tab. In SQL, quote the name: `SELECT * FROM "Product";`
 

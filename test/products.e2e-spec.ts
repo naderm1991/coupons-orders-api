@@ -1,23 +1,19 @@
 import { INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
-import { AppModule } from '../src/app.module';
-import { configureApp } from '../src/app.setup';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { createTestApp, loginAs } from './helpers';
 
 // Builds the app from AppModule (main.ts is NOT run) + configureApp (URL prefix + versioning),
-// so these tests prove global validation and serialization come from AppModule.
+// so these tests prove global validation, serialization and guards come from AppModule.
+// Reading products is public; creating, changing and deleting need an admin token.
 describe('Products (e2e)', () => {
   let app: INestApplication;
 
-  beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
+  let admin: { Authorization: string }; // header for admin-only routes
 
-    app = moduleRef.createNestApplication();
-    configureApp(app); // same prefix + versioning as the real app
-    await app.init();
+  beforeAll(async () => {
+    app = await createTestApp();
+    admin = await loginAs(app, { isAdmin: true });
   });
 
   afterAll(async () => {
@@ -27,6 +23,7 @@ describe('Products (e2e)', () => {
   it('rejects an invalid body with 400 (global ValidationPipe)', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/products')
+      .set(admin)
       .send({ name: '', priceCents: 49.99, hack: 1 })
       .expect(400);
 
@@ -55,6 +52,7 @@ describe('Products (e2e)', () => {
   it('creates a product with default stock 0 and a computed price (global ClassSerializerInterceptor)', async () => {
     const created = await request(app.getHttpServer())
       .post('/api/v1/products')
+      .set(admin)
       .send({ name: 'Test pen', priceCents: 250 })
       .expect(201);
 
@@ -87,6 +85,7 @@ describe('Products (e2e)', () => {
     ])('POST with %s → 400', async (_, body) => {
       await request(app.getHttpServer())
         .post('/api/v1/products')
+        .set(admin)
         .send(body)
         .expect(400);
     });
@@ -103,6 +102,7 @@ describe('Products (e2e)', () => {
     it('PATCH with {"name": null} → 400', async () => {
       await request(app.getHttpServer())
         .patch('/api/v1/products/1')
+        .set(admin)
         .send({ name: null })
         .expect(400);
     });
@@ -114,6 +114,7 @@ describe('Products (e2e)', () => {
     beforeAll(async () => {
       const res = await request(app.getHttpServer())
         .post('/api/v1/products')
+        .set(admin)
         .send({ name: 'Mug to change', priceCents: 1000, stock: 3 })
         .expect(201);
       id = res.body.id;
@@ -122,6 +123,7 @@ describe('Products (e2e)', () => {
     it('PATCH changes only the sent fields → 200', async () => {
       const res = await request(app.getHttpServer())
         .patch(`/api/v1/products/${id}`)
+        .set(admin)
         .send({ stock: 12 })
         .expect(200);
 
@@ -137,6 +139,7 @@ describe('Products (e2e)', () => {
     it('PATCH a missing product → 404 (Prisma P2025 via the global filter)', async () => {
       const res = await request(app.getHttpServer())
         .patch('/api/v1/products/999999')
+        .set(admin)
         .send({ stock: 1 })
         .expect(404);
 
@@ -146,6 +149,7 @@ describe('Products (e2e)', () => {
     it('DELETE → 204, then the product is gone (404)', async () => {
       await request(app.getHttpServer())
         .delete(`/api/v1/products/${id}`)
+        .set(admin)
         .expect(204);
       await request(app.getHttpServer())
         .get(`/api/v1/products/${id}`)
@@ -155,20 +159,22 @@ describe('Products (e2e)', () => {
     it('DELETE a missing product → 404, not 500', async () => {
       await request(app.getHttpServer())
         .delete(`/api/v1/products/${id}`)
+        .set(admin)
         .expect(404);
     });
 
     it('two DELETEs at the same time → one 204 and one 404 (no 500)', async () => {
       const created = await request(app.getHttpServer())
         .post('/api/v1/products')
+        .set(admin)
         .send({ name: 'Race mug', priceCents: 500 })
         .expect(201);
       const url = `/api/v1/products/${created.body.id}`;
 
       const statuses = (
         await Promise.all([
-          request(app.getHttpServer()).delete(url),
-          request(app.getHttpServer()).delete(url),
+          request(app.getHttpServer()).delete(url).set(admin),
+          request(app.getHttpServer()).delete(url).set(admin),
         ])
       )
         .map((res) => res.status)
@@ -191,5 +197,42 @@ describe('Products (e2e)', () => {
         data: { stock: { decrement: 1 } },
       }),
     ).rejects.toThrow(/Product_stock_non_negative/);
+  });
+  describe('who may do what', () => {
+    it('anyone can read products (no token) → 200', async () => {
+      await request(app.getHttpServer()).get('/api/v1/products').expect(200);
+    });
+
+    it('create without a token → 401', async () => {
+      await request(app.getHttpServer())
+        .post('/api/v1/products')
+        .send({ name: 'Nope', priceCents: 100 })
+        .expect(401);
+    });
+
+    it('create as a normal user → 403', async () => {
+      const user = await loginAs(app, { isAdmin: false });
+
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/products')
+        .set(user)
+        .send({ name: 'Nope', priceCents: 100 })
+        .expect(403);
+      expect(res.body.message).toBe('Admin access required');
+    });
+
+    it('PATCH and DELETE as a normal user → 403', async () => {
+      const user = await loginAs(app, { isAdmin: false });
+
+      await request(app.getHttpServer())
+        .patch('/api/v1/products/1')
+        .set(user)
+        .send({ stock: 1 })
+        .expect(403);
+      await request(app.getHttpServer())
+        .delete('/api/v1/products/1')
+        .set(user)
+        .expect(403);
+    });
   });
 });

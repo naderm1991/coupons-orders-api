@@ -3,14 +3,28 @@ import {
   Module,
   ValidationPipe,
 } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { AuthModule } from './auth/auth.module';
+import { validateEnv } from './config/env.validation';
 import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
 import { PrismaModule } from './prisma/prisma.module';
 import { ProductsModule } from './products/products.module';
 
 // The root module: Nest starts here and loads every imported feature module.
 @Module({
-  imports: [PrismaModule, ProductsModule],
+  imports: [
+    // Reads .env into ConfigService and checks it at startup (validateEnv).
+    // In tests (NODE_ENV=test, set by Jest) .env is skipped: values come from .env.test.
+    ConfigModule.forRoot({
+      isGlobal: true,
+      validate: validateEnv,
+      ignoreEnvFile: process.env.NODE_ENV === 'test',
+    }),
+    PrismaModule,
+    AuthModule, // also registers the global guards (JwtAuthGuard, AdminGuard)
+    ProductsModule,
+  ],
   providers: [
     // Global pipe: validate every request body against its DTO.
     // whitelist: drop fields the DTO does not declare.

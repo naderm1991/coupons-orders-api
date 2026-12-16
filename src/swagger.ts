@@ -6,7 +6,8 @@ export function setupSwagger(app: INestApplication): void {
   const config = new DocumentBuilder()
     .setTitle('Coupons & Orders API')
     .setDescription('Products, coupons and orders with race-safe coupon usage')
-    .setVersion('0.1.0')
+    .setVersion('0.2.0')
+    .addBearerAuth() // the "Authorize" button: paste the token from POST /auth/login
     .build();
 
   SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, config));

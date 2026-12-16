@@ -2,7 +2,7 @@
 
 A backend for a small online shop, built with **NestJS + TypeScript**: products, coupons and orders, with **race-safe coupon usage** inside database transactions.
 
-> **Status: work in progress.** Step 1 of 7 is done (products API). Auth, coupons and orders are next; see the roadmap below.
+> **Status: work in progress.** Steps 1–2 of 7 are done (products API, auth). Coupons and orders are next; see the roadmap below.
 
 ## Stack
 
@@ -12,7 +12,8 @@ A backend for a small online shop, built with **NestJS + TypeScript**: products,
 | Database | PostgreSQL 16 (Docker Compose), Prisma ORM |
 | Validation | class-validator DTOs + a global `ValidationPipe` |
 | Responses | entity classes + `ClassSerializerInterceptor` |
-| Docs | Swagger (OpenAPI) at `/docs` |
+| Auth | JWT (`@nestjs/jwt`), bcrypt password hashes, global guards |
+| Docs | Swagger (OpenAPI) at `/docs`, with an "Authorize" button for the token |
 | Tests | Jest unit tests (services with a mocked Prisma); supertest e2e tests on a separate test database |
 
 ## Run it locally
@@ -23,9 +24,10 @@ Requirements: Node 20+, Docker.
 git clone https://github.com/naderm1991/coupons-orders-api.git
 cd coupons-orders-api
 npm install
-cp .env.example .env
+cp .env.example .env          # then set JWT_SECRET and ADMIN_PASSWORD
 docker compose up -d          # PostgreSQL on localhost:5432 (not exposed to the network)
 npx prisma migrate deploy     # create the tables
+npx prisma db seed            # create the first admin (ADMIN_EMAIL / ADMIN_PASSWORD)
 npm run start:dev             # try http://localhost:3000/api/v1/products · Swagger: http://localhost:3000/docs
 ```
 
@@ -41,13 +43,22 @@ npm run lint
 
 All routes are under **`/api/v1`**.
 
+Reading products is public. Creating, changing and deleting products needs an **admin** token: log in, then send `Authorization: Bearer <accessToken>` (in Swagger: **Authorize**). New accounts are normal users; the first admin comes from `npx prisma db seed`.
+
+| Method | Path | Who | Result |
+|---|---|---|---|
+| POST | `/api/v1/auth/register` | anyone | 201 user (never the password hash), 400 invalid, 409 email taken |
+| POST | `/api/v1/auth/login` | anyone | 200 `{ accessToken, tokenType, expiresIn }`, 401 wrong email or password |
+| GET | `/api/v1/auth/me` | logged in | 200 current user, 401 missing/invalid/expired token |
+
+
 | Method | Path | Result |
 |---|---|---|
-| POST | `/api/v1/products` | 201 created, 400 invalid body |
+| POST | `/api/v1/products` (admin) | 201 created, 400 invalid body, 401, 403 |
 | GET | `/api/v1/products` | 200 list |
 | GET | `/api/v1/products/:id` | 200, 400 invalid id, 404 not found |
-| PATCH | `/api/v1/products/:id` | 200, 400 (invalid id or body), 404 |
-| DELETE | `/api/v1/products/:id` | 204, 400 invalid id, 404 |
+| PATCH | `/api/v1/products/:id` (admin) | 200, 400 (invalid id or body), 401, 403, 404 |
+| DELETE | `/api/v1/products/:id` (admin) | 204, 400 invalid id, 401, 403, 404 |
 
 Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 
@@ -59,12 +70,15 @@ Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 - **Bad input is a 400, never a 500**: DTOs reject `null` and numbers too big for the `INTEGER` columns, ids are checked by a `ParseIdPipe` (1 to 2,147,483,647), and a global `PrismaExceptionFilter` maps Prisma errors to HTTP: record not found → 404, duplicate unique value → 409, foreign key still in use → 409.
 - **The database enforces the rules too**: `CHECK (stock >= 0)` and `CHECK ("priceCents" >= 0)`, and `name` is `VARCHAR(200)`, so writes that skip the API (scripts, or a later `stock - quantity` in orders) can't store invalid data.
 - **Update and delete are one query each** (no "check, then write" race): two DELETEs at once give one 204 and one 404, tested.
+- **Secure by default**: a global JWT guard protects every route; public ones are marked `@Public()`. A second global guard checks `@AdminOnly()` routes. **401** = no valid token, **403** = valid token but not an admin.
+- **Passwords**: bcrypt hashes (cost 10); the hash is excluded from every response. Login returns the same 401 message for an unknown email and a wrong password, and both take about the same time, so it doesn't reveal which emails are registered. The user is loaded on every request, so deleting a user or removing admin rights takes effect immediately.
+- **Config is checked at startup**: the app refuses to start without `DATABASE_URL` or with a `JWT_SECRET` shorter than 32 characters.
 - **E2e tests never touch development data**: they run against `coupons_orders_test`, which is rebuilt from the migrations before every run. `.env.test` overrides any `DATABASE_URL` already set in the shell, and a guard checks that the database name ends in `_test` **before** the reset and again before the tests.
 
 ## Roadmap
 
 - [x] 1. Products CRUD, PostgreSQL + Prisma, Swagger, validation, unit + e2e tests
-- [ ] 2. Auth: register / login with JWT, admin-only product changes
+- [x] 2. Auth: register / login with JWT, admin-only product changes
 - [ ] 3. Coupons: percentage or fixed, minimum order total, usage limit, expiry (unit-tested rules)
 - [ ] 4. Orders: stock check + coupon in one transaction; **two parallel orders on a coupon's last use → only one succeeds** (e2e test)
 - [ ] 5. Consistent error format, request logging, config validation
@@ -73,4 +87,4 @@ Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 
 ## Build guide
 
-Every step from an empty folder to this project, with full file contents: [docs/build-guide.md](docs/build-guide.md).
+How the project was built, step by step (commands, files and the reasons behind each choice): [docs/build-guide.md](docs/build-guide.md).

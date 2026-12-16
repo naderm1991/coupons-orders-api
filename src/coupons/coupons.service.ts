@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Coupon } from '@prisma/client';
+import { Coupon, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CouponRejectedException } from './coupon-rejected.exception';
 import { checkCoupon, couponDefinitionProblems } from './coupon-rules';
@@ -39,8 +39,12 @@ export class CouponsService {
     });
   }
 
-  async findByCode(code: string): Promise<Coupon> {
-    const coupon = await this.prisma.coupon.findUnique({
+  // `db` lets OrdersService run the same lookup inside its transaction.
+  async findByCode(
+    code: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<Coupon> {
+    const coupon = await db.coupon.findUnique({
       where: { code: CouponsService.normalizeCode(code) },
     });
     if (!coupon) {
@@ -49,7 +53,7 @@ export class CouponsService {
     return coupon;
   }
 
-  // Read-only preview: does not change usedCount. Orders (step 4) do that, race-safe.
+  // Read-only preview: does not change usedCount. Orders do that, race-safe (claimUse).
   async preview(code: string, subtotalCents: number, now = new Date()) {
     const coupon = await this.findByCode(code);
     const result = checkCoupon(coupon, subtotalCents, now);
@@ -64,5 +68,22 @@ export class CouponsService {
       discountCents: result.discountCents,
       totalCents: subtotalCents - result.discountCents,
     };
+  }
+
+  // Takes one use of the coupon, race-safe. Must run inside the order's transaction.
+  // One conditional UPDATE: Postgres locks the row, so a second order on the last use waits,
+  // re-checks the WHERE on the new row, matches 0 rows, and gets false. No "read, then write" gap.
+  // Raw SQL on purpose: the condition compares two columns, and the SQL is the whole point.
+  // ("updatedAt" is set by hand: raw SQL skips Prisma's @updatedAt.)
+  async claimUse(
+    couponId: number,
+    db: Prisma.TransactionClient,
+  ): Promise<boolean> {
+    const updated = await db.$executeRaw`
+      UPDATE "Coupon"
+      SET "usedCount" = "usedCount" + 1, "updatedAt" = CURRENT_TIMESTAMP
+      WHERE "id" = ${couponId}
+        AND ("usageLimit" IS NULL OR "usedCount" < "usageLimit")`;
+    return updated === 1;
   }
 }

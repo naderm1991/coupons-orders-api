@@ -2,7 +2,7 @@
 
 A backend for a small online shop, built with **NestJS + TypeScript**: products, coupons and orders, with **race-safe coupon usage** inside database transactions.
 
-> **Status: work in progress.** Steps 1–3 of 7 are done (products API, auth, coupons). Orders are next; see the roadmap below.
+> **Status: work in progress.** Steps 1–4 of 7 are done (products API, auth, coupons, orders). Next: consistent errors and logging; see the roadmap below.
 
 ## Stack
 
@@ -77,6 +77,20 @@ Reading products is public. Creating, changing and deleting products needs an **
 | PATCH | `/api/v1/products/:id` (admin) | 200, 400 (invalid id or body), 401, 403, 404 |
 | DELETE | `/api/v1/products/:id` (admin) | 204, 400 invalid id, 401, 403, 404 |
 
+| Method | Path | Who | Result |
+|---|---|---|---|
+| POST | `/api/v1/coupons` | admin | 201 coupon, 400 invalid, 409 code taken (any letter case) |
+| GET | `/api/v1/coupons/:code` | admin | 200, 404 |
+| POST | `/api/v1/coupons/:code/validate` | logged in | 200 discount preview, 404, 422 with `reason` |
+
+| Method | Path | Who | Result |
+|---|---|---|---|
+| POST | `/api/v1/orders` | logged in | 201 order, 400 invalid body, 404 unknown product or coupon, 422 with `reason` (`OUT_OF_STOCK`, `ORDER_TOO_LARGE`, or a coupon reason) |
+| GET | `/api/v1/orders` | logged in | 200 the caller's orders, newest first |
+| GET | `/api/v1/orders/:id` | logged in | 200, 404 (also for another user's order) |
+
+Order body: `{ "items": [{ "productId": 1, "quantity": 2 }], "couponCode": "SAVE10" }`. The client never sends prices; the server computes them.
+
 Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 
 ## Design notes
@@ -91,14 +105,25 @@ Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 - **Passwords**: bcrypt hashes (cost 10); the hash is excluded from every response. Login returns the same 401 message for an unknown email and a wrong password, and both take about the same time, so it doesn't reveal which emails are registered. The user is loaded on every request, so deleting a user or removing admin rights takes effect immediately.
 - **Config is checked at startup**: the app refuses to start without `DATABASE_URL` or with a `JWT_SECRET` shorter than 32 characters.
 - **Kafka events are optional and never break a request.** `POST /products` saves the product, then publishes `product.created` keyed by the product id (one product's events stay in order on one partition). If Kafka fails after the save, the API still returns 201 and logs the error: a 500 would make the client retry and create a duplicate product. The cost is a lost event; the fix is a transactional outbox (save the event in the same DB transaction, publish it from a worker). Without `KAFKA_BROKERS` a no-op publisher is used, so tests and local runs don't need Kafka. The API's own consumer (`ProductEventsController`) is in the same process (a NestJS hybrid app); in a real system it would usually be another service.
+- **Coupon rules are pure functions** (`checkCoupon(coupon, subtotal, now)`): no database or clock inside, so every rule is unit-tested with plain objects, and the preview and orders share them. Percent discounts round **down** to a whole cent; fixed discounts never exceed the subtotal. A rejected coupon is a **422** with a stable `reason` (`INACTIVE`, `EXPIRED`, `USAGE_LIMIT_REACHED`, `MIN_ORDER_NOT_MET`).
+- **An order is one database transaction**: load products → price the lines → check the coupon → take stock → take one coupon use → save the order. Any failure rolls back all of it.
+- **Race-safe stock and coupon limits.** Reads can't prevent overselling (two orders both read "1 left"). The writes are conditional UPDATEs that only match while there is something left:
+  ```sql
+  UPDATE "Product" SET stock = stock - $qty WHERE id = $id AND stock >= $qty;
+  UPDATE "Coupon"  SET "usedCount" = "usedCount" + 1
+   WHERE id = $id AND ("usageLimit" IS NULL OR "usedCount" < "usageLimit");
+  ```
+  Postgres locks the row; the second order waits, re-checks the WHERE on the new row, updates 0 rows and gets a 422, and its transaction rolls back (including stock it already took). CHECK constraints (`stock >= 0`, `usedCount <= usageLimit`) are the safety net. Tested end to end: **2 parallel orders on a coupon's last use → one 201, one 422**; 5 parallel orders for the last item → one 201.
+- **No deadlocks**: every order locks its products in ascending id order, then the coupon, so two orders never wait on each other in a circle.
+- **Orders are snapshots**: product name, unit price, coupon code, currency and every amount are copied at checkout, so a later price change never changes a past order. The database checks that the math adds up (`lineTotal = unitPrice × quantity`, `total = subtotal − discount`, `0 ≤ discount ≤ subtotal`). A product that was ordered can't be deleted (409).
 - **E2e tests never touch development data**: they run against `coupons_orders_test`, which is rebuilt from the migrations before every run. `.env.test` overrides any `DATABASE_URL` already set in the shell, and a guard checks that the database name ends in `_test` **before** the reset and again before the tests.
 
 ## Roadmap
 
 - [x] 1. Products CRUD, PostgreSQL + Prisma, Swagger, validation, unit + e2e tests
 - [x] 2. Auth: register / login with JWT, admin-only product changes
-- [ ] 3. Coupons: percentage or fixed, minimum order total, usage limit, expiry (unit-tested rules)
-- [ ] 4. Orders: stock check + coupon in one transaction; **two parallel orders on a coupon's last use → only one succeeds** (e2e test)
+- [x] 3. Coupons: percentage or fixed, minimum order total, usage limit, expiry (unit-tested rules)
+- [x] 4. Orders: stock check + coupon in one transaction; **two parallel orders on a coupon's last use → only one succeeds** (e2e test)
 - [ ] 5. Consistent error format, request logging, config validation
 - [ ] 6. GitHub Actions CI (lint + tests)
 - [ ] 7. Deploy with a public Swagger URL

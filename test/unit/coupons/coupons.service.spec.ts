@@ -108,4 +108,30 @@ describe('CouponsService', () => {
       reason: 'MIN_ORDER_NOT_MET',
     });
   });
+
+  it('findByCode can run on a transaction client instead of the shared Prisma', async () => {
+    const tx = { coupon: { findUnique: jest.fn().mockResolvedValue(save10) } };
+
+    await service.findByCode(' save10 ', tx as never);
+
+    expect(tx.coupon.findUnique).toHaveBeenCalledWith({
+      where: { code: 'SAVE10' },
+    });
+    expect(prismaMock.coupon.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('claimUse is true only when the conditional UPDATE changed exactly 1 row', async () => {
+    const tx = { $executeRaw: jest.fn() };
+
+    tx.$executeRaw.mockResolvedValueOnce(1);
+    await expect(service.claimUse(5, tx as never)).resolves.toBe(true);
+
+    tx.$executeRaw.mockResolvedValueOnce(0); // limit reached, or the coupon was removed
+    await expect(service.claimUse(5, tx as never)).resolves.toBe(false);
+
+    // The SQL keeps the limit check in the WHERE clause, next to the increment.
+    const sql = (tx.$executeRaw.mock.calls[0][0] as string[]).join('?');
+    expect(sql).toContain('"usedCount" = "usedCount" + 1');
+    expect(sql).toContain('"usageLimit" IS NULL OR "usedCount" < "usageLimit"');
+  });
 });

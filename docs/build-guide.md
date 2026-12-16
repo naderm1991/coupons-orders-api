@@ -10,6 +10,8 @@ How this project was built, step by step: the commands, which files each step ad
 | [4. Hardening](#part-4-hardening) | 12 | bad input → 400 (never 500), global Prisma error filter, database constraints |
 | [5. Auth](#part-5-auth) | 13–17 | users, register / login with JWT, global guards, admin-only writes |
 | [6. Kafka events](#part-6-kafka-events) | 18–20 | `product.created` event: producer, consumer, optional Kafka in Docker |
+| [7. Coupons](#part-7-coupons) | 21–22 | coupon rules as pure functions, admin create/read, discount preview (422 with reason) |
+| [8. Orders](#part-8-orders) | 23–25 | orders in one transaction, race-safe stock and coupon limits, snapshots |
 
 Requirements: Node 20+ (built with 22.15), Docker Desktop, `npm i -g @nestjs/cli`.
 
@@ -304,15 +306,81 @@ Try it: `KAFKA_BROKERS=localhost:9092 npm run start:dev`, create a product as ad
 
 Tests: [`products.service.spec.ts`](../test/unit/products/products.service.spec.ts) (event sent with the right key and payload; Kafka down → still returns the product; DB error → nothing published), [`product-events.controller.spec.ts`](../test/unit/products/product-events.controller.spec.ts), [`events.module.spec.ts`](../test/unit/events/events.module.spec.ts) (which publisher for which env), [`env.validation.spec.ts`](../test/unit/config/env.validation.spec.ts).
 
+## Part 7. Coupons
+
+### Step 21. Table and rules
+
+Files: [`schema.prisma`](../prisma/schema.prisma) (`DiscountType` enum, `Coupon`), migration `create_coupons_table` (unique `code` + CHECK constraints, including `usedCount <= usageLimit`), [`coupon-rules.ts`](../src/coupons/coupon-rules.ts)
+
+- The rules are **pure functions**: `checkCoupon(coupon, subtotalCents, now)` and `discountFor()`. No database and no `new Date()` inside, so tests need no mocks or fake clock, and orders reuse them.
+- Check order: inactive → expired (`now >= expiresAt`) → used up → below the minimum. First failure wins.
+- Percent discounts round **down** (`Math.floor`); fixed discounts are capped at the subtotal.
+
+### Step 22. Service, routes, 422
+
+Files: [`coupons.service.ts`](../src/coupons/coupons.service.ts), [`coupons.controller.ts`](../src/coupons/coupons.controller.ts), [`coupon-rejected.exception.ts`](../src/coupons/coupon-rejected.exception.ts), DTOs in [`src/coupons/dto`](../src/coupons/dto)
+
+- Codes are stored **uppercase**; a duplicate in another case hits the unique index → 409 from the global filter.
+- `POST /coupons/:code/validate` is a read-only preview (200, not 201). A broken rule is a **422** with a `reason`.
+- `CouponsModule` **exports** `CouponsService` so orders can use it.
+
+Tests: [`coupon-rules.spec.ts`](../test/unit/coupons/coupon-rules.spec.ts), [`coupons.service.spec.ts`](../test/unit/coupons/coupons.service.spec.ts), [`coupons.e2e-spec.ts`](../test/coupons.e2e-spec.ts).
+
+## Part 8. Orders
+
+### Step 23. Tables
+
+```bash
+npx prisma migrate dev --create-only --name create_orders_tables   # then add the CHECKs by hand
+npx prisma migrate dev
+```
+
+Files: [`schema.prisma`](../prisma/schema.prisma) (`Order`, `OrderItem`), migration `create_orders_tables`
+
+- An order is a **snapshot**: `productName`, `unitPriceCents`, `couponCode`, `currency` and all amounts are copied at checkout.
+- CHECK constraints make the math add up in the database: `quantity > 0`, `lineTotalCents = unitPriceCents × quantity` (as BIGINT, so the check itself can't overflow), `0 <= discountCents <= subtotalCents`, `totalCents = subtotalCents - discountCents`.
+- `OrderItem → Product` is `ON DELETE RESTRICT`: deleting an ordered product is a 409 (P2003 in the global filter).
+
+### Step 24. Pricing as a pure function
+
+Files: [`order-pricing.ts`](../src/orders/order-pricing.ts), [`create-order.dto.ts`](../src/orders/dto/create-order.dto.ts)
+
+- `priceOrder(items, products)` → lines (sorted by `productId`) + subtotal, or a problem: `PRODUCT_NOT_FOUND` (404), `OUT_OF_STOCK` / `ORDER_TOO_LARGE` (422).
+- The client sends only `productId` + `quantity` (+ optional `couponCode`). Prices are never taken from the body: `forbidNonWhitelisted` turns a `priceCents` field into a 400.
+- Nested validation needs **both** `@ValidateNested({ each: true })` and `@Type(() => OrderItemDto)`. `@ArrayUnique` rejects the same product twice.
+
+### Step 25. The transaction and the race
+
+Files: [`orders.service.ts`](../src/orders/orders.service.ts), [`coupons.service.ts`](../src/coupons/coupons.service.ts) (`findByCode(code, tx)`, `claimUse(id, tx)`), [`orders.controller.ts`](../src/orders/orders.controller.ts), [`orders.module.ts`](../src/orders/orders.module.ts)
+
+```
+POST /api/v1/orders → OrdersService.create(userId from the token, dto)
+  prisma.$transaction(async (tx) => {
+    1. tx.product.findMany(ids)                 404 if one is missing
+    2. priceOrder(items, products)              422 OUT_OF_STOCK / ORDER_TOO_LARGE (early answer)
+    3. coupons.findByCode(code, tx) + checkCoupon   404 / 422 with the coupon reason
+    4. UPDATE "Product" ... WHERE stock >= qty  per product, ascending id; 0 rows → 422 OUT_OF_STOCK
+    5. UPDATE "Coupon" ... WHERE "usedCount" < "usageLimit"   0 rows → 422 USAGE_LIMIT_REACHED
+    6. tx.order.create({ items: { create: lines } })
+  })   any throw → ROLLBACK of everything
+```
+
+- **Why steps 4–5 and not the reads**: two orders can both read "1 left". A conditional UPDATE locks the row; the second order waits, Postgres re-checks the WHERE on the updated row, 0 rows match.
+- **Raw SQL (`$executeRaw`)** for the two UPDATEs: the coupon condition compares two columns, and the exact SQL is what matters. It's a tagged template, so values are sent as parameters (no SQL injection). Raw SQL skips `@updatedAt`, so it sets `"updatedAt" = CURRENT_TIMESTAMP` (the DB runs in UTC).
+- **No deadlocks**: every order locks products in ascending id, then the coupon.
+- `GET /orders/:id` for another user's order is a **404**, not 403 (don't reveal that the id exists).
+
+Tests: [`order-pricing.spec.ts`](../test/unit/orders/order-pricing.spec.ts), [`orders.service.spec.ts`](../test/unit/orders/orders.service.spec.ts) (fake `$transaction`: write order, nothing written on failure, lost races), [`orders.e2e-spec.ts`](../test/orders.e2e-spec.ts): **2 parallel orders on a coupon's last use → one 201 and one 422, `usedCount` = 1, the loser's stock rolled back**; 5 parallel orders for the last item → one 201. Removing the `usedCount < usageLimit` condition makes the race test fail (checked).
+
 ---
 
 ## Check everything
 
 ```bash
 npm run lint
-npm test            # unit: 40 passed
-npm run test:e2e    # e2e: 36 passed
+npm test            # unit: 83 passed
+npm run test:e2e    # e2e: 53 passed
 npm run build && ls dist/main.js
 ```
 
-Optional: browse the data in DBeaver (PostgreSQL, `localhost:5432`, database `coupons_orders`, user/password `app`; in SQL quote the table: `SELECT * FROM "Product";`) or run `npx prisma studio`.
+Optional: browse the data in DBeaver (PostgreSQL, `localhost:5432`, database `coupons_orders`, user/password `app`; in SQL quote the table: `SELECT * FROM "Product";`, `SELECT * FROM "Order";`) or run `npx prisma studio`.

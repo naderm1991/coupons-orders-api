@@ -16,19 +16,23 @@ datasource db {
 model Product {
   id         Int      @id @default(autoincrement())
   name       String   @db.VarChar(200) // same limit as the DTO (@MaxLength(200))
-  priceCents Int      // money as whole cents: never a float
+  priceCents Int // money as whole cents: never a float
   stock      Int      @default(0)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+
+  orderItems OrderItem[]
 }
 
 model User {
   id           Int      @id @default(autoincrement())
   email        String   @unique @db.VarChar(255) // stored lowercase; unique → duplicate is a 409
-  passwordHash String   // bcrypt hash, never the password itself; never returned by the API
+  passwordHash String // bcrypt hash, never the password itself; never returned by the API
   isAdmin      Boolean  @default(false)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  orders Order[]
 }
 
 // PERCENTAGE: value is a whole percent (1–100). FIXED: value is an amount in cents.
@@ -41,12 +45,48 @@ model Coupon {
   id            Int          @id @default(autoincrement())
   code          String       @unique @db.VarChar(50) // stored UPPERCASE, so "save10" and "SAVE10" are the same coupon
   type          DiscountType
-  value         Int          // percent (PERCENTAGE) or cents (FIXED); CHECK constraints in the migration
+  value         Int // percent (PERCENTAGE) or cents (FIXED); CHECK constraints in the migration
   minOrderCents Int          @default(0) // order subtotal must be at least this
-  usageLimit    Int?         // null = unlimited
+  usageLimit    Int? // null = unlimited
   usedCount     Int          @default(0) // raised by orders (step 4), in the same transaction as the order
-  expiresAt     DateTime?    // null = never expires
+  expiresAt     DateTime? // null = never expires
   isActive      Boolean      @default(true)
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
+
+  orders Order[]
+}
+
+// An order is a snapshot: amounts, currency, coupon code and product names/prices are copied
+// at checkout, so later price changes or coupon edits never change a past order.
+model Order {
+  id            Int         @id @default(autoincrement())
+  userId        Int
+  user          User        @relation(fields: [userId], references: [id])
+  couponId      Int?
+  coupon        Coupon?     @relation(fields: [couponId], references: [id])
+  couponCode    String?     @db.VarChar(50) // copy of the code used, for display
+  currency      String      @default("USD") @db.Char(3)
+  subtotalCents Int // sum of the item line totals
+  discountCents Int         @default(0)
+  totalCents    Int // subtotal - discount; CHECK constraints in the migration
+  items         OrderItem[]
+  createdAt     DateTime    @default(now())
+
+  @@index([userId])
+}
+
+model OrderItem {
+  id             Int     @id @default(autoincrement())
+  orderId        Int
+  order          Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      Int
+  product        Product @relation(fields: [productId], references: [id]) // Restrict: a sold product can't be deleted (409)
+  productName    String  @db.VarChar(200) // copy at checkout
+  unitPriceCents Int // copy at checkout
+  quantity       Int
+  lineTotalCents Int // unitPriceCents * quantity
+
+  @@unique([orderId, productId]) // one line per product in an order
+  @@index([productId])
 }

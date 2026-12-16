@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { CouponsController } from './coupons.controller';
 import { CouponsService } from './coupons.service';
 
-// exports: OrdersModule (step 4) will import this module to reuse CouponsService.
+// exports: OrdersModule imports this module to reuse CouponsService (findByCode, claimUse).
 @Module({
   controllers: [CouponsController],
   providers: [CouponsService],

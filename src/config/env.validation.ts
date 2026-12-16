@@ -13,6 +13,18 @@ export function validateEnv(env: Record<string, unknown>) {
     );
   }
 
+  // Optional. Unset = Kafka off (events are skipped). Set = "host:port" or a comma list.
+  const brokers = env.KAFKA_BROKERS;
+  if (
+    brokers !== undefined &&
+    brokers !== '' &&
+    !/^[^\s,:]+:\d+(,[^\s,:]+:\d+)*$/.test(String(brokers))
+  ) {
+    errors.push(
+      'KAFKA_BROKERS must look like "localhost:9092" or "host1:9092,host2:9092"',
+    );
+  }
+
   if (errors.length) {
     throw new Error(`Invalid environment:\n- ${errors.join('\n- ')}`);
   }

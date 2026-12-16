@@ -1,6 +1,7 @@
-import { NotFoundException } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Prisma, Product } from '@prisma/client';
+import { EventPublisher } from '../events/event-publisher';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductsService } from './products.service';
 
@@ -20,6 +21,9 @@ describe('ProductsService', () => {
     },
   };
 
+  // Fake publisher: lets tests check which event was sent, without Kafka.
+  const eventsMock = { publish: jest.fn() };
+
   const mug: Product = {
     id: 1,
     name: 'Coffee mug',
@@ -36,6 +40,7 @@ describe('ProductsService', () => {
       providers: [
         ProductsService,
         { provide: PrismaService, useValue: prismaMock }, // swap the real DB for the fake
+        { provide: EventPublisher, useValue: eventsMock }, // and Kafka for a fake
       ],
     }).compile();
 
@@ -48,6 +53,56 @@ describe('ProductsService', () => {
 
     await expect(service.create(dto)).resolves.toEqual(mug);
     expect(prismaMock.product.create).toHaveBeenCalledWith({ data: dto });
+  });
+
+  it('create publishes product.created, keyed by the product id', async () => {
+    prismaMock.product.create.mockResolvedValue(mug);
+    eventsMock.publish.mockResolvedValue(undefined);
+
+    await service.create({ name: 'Coffee mug', priceCents: 4999, stock: 10 });
+
+    expect(eventsMock.publish).toHaveBeenCalledTimes(1);
+    expect(eventsMock.publish).toHaveBeenCalledWith(
+      'product.created',
+      '1', // key = product id → all events of product 1 go to one partition
+      expect.objectContaining({
+        eventId: expect.any(String),
+        eventType: 'product.created',
+        version: 1,
+        data: {
+          id: 1,
+          name: 'Coffee mug',
+          priceCents: 4999,
+          stock: 10,
+          createdAt: '2026-12-15T00:00:00.000Z',
+        },
+      }),
+    );
+  });
+
+  it('create still returns the saved product when publishing fails (no 500, no duplicate on retry)', async () => {
+    prismaMock.product.create.mockResolvedValue(mug);
+    eventsMock.publish.mockRejectedValue(new Error('Kafka is down'));
+    const logError = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+
+    await expect(
+      service.create({ name: 'Coffee mug', priceCents: 4999, stock: 10 }),
+    ).resolves.toEqual(mug);
+    expect(logError).toHaveBeenCalledWith(
+      expect.stringContaining('Kafka is down'),
+    );
+    logError.mockRestore();
+  });
+
+  it('create does not publish when saving fails', async () => {
+    prismaMock.product.create.mockRejectedValue(new Error('DB down'));
+
+    await expect(
+      service.create({ name: 'Coffee mug', priceCents: 4999, stock: 10 }),
+    ).rejects.toThrow('DB down');
+    expect(eventsMock.publish).not.toHaveBeenCalled();
   });
 
   it('findAll asks for products ordered by id', async () => {

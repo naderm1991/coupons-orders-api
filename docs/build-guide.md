@@ -9,6 +9,7 @@ How this project was built, step by step: the commands, which files each step ad
 | [3. Tests](#part-3-tests) | 10–11 | unit tests with mocks, e2e tests on a separate test database |
 | [4. Hardening](#part-4-hardening) | 12 | bad input → 400 (never 500), global Prisma error filter, database constraints |
 | [5. Auth](#part-5-auth) | 13–17 | users, register / login with JWT, global guards, admin-only writes |
+| [6. Kafka events](#part-6-kafka-events) | 18–20 | `product.created` event: producer, consumer, optional Kafka in Docker |
 
 Requirements: Node 20+ (built with 22.15), Docker Desktop, `npm i -g @nestjs/cli`.
 
@@ -248,11 +249,66 @@ Tests: [`auth.service.spec.ts`](../src/auth/auth.service.spec.ts), [`admin.guard
 
 ---
 
+## Part 6. Kafka events
+
+### Step 18. Packages, Kafka in Docker, settings
+
+```bash
+npm install @nestjs/microservices@^10 kafkajs
+docker compose --profile kafka up -d     # Kafka only starts with this profile
+```
+
+Files: [`docker-compose.yml`](../docker-compose.yml) (`kafka` service, profile `kafka`, KRaft mode, `127.0.0.1:9092`), [`.env.example`](../.env.example), [`env.validation.ts`](../src/config/env.validation.ts)
+
+- `KAFKA_BROKERS` is **optional**. Unset = Kafka off. Set = must look like `localhost:9092` or `host1:9092,host2:9092`, or the app refuses to start.
+- [`kafka.config.ts`](../src/events/kafka.config.ts): topic names (`TOPICS`) and the shared Kafka settings for producer and consumer: idempotent producer, `producerOnlyMode` (no reply consumer), consumer group `coupons-orders-api` (Nest adds `-server`).
+
+### Step 19. Producer: publish `product.created`
+
+Files: [`event-publisher.ts`](../src/events/event-publisher.ts), [`kafka-event-publisher.ts`](../src/events/kafka-event-publisher.ts), [`noop-event-publisher.ts`](../src/events/noop-event-publisher.ts), [`events.module.ts`](../src/events/events.module.ts), [`product-created.event.ts`](../src/events/product-created.event.ts), [`products.service.ts`](../src/products/products.service.ts)
+
+```
+POST /api/v1/products → ProductsService.create
+   1. prisma.product.create          (saved)
+   2. events.publish('product.created', key = product id, event)
+         → KafkaEventPublisher → ClientKafka.emit → Kafka topic (3 partitions)
+   3. return 201                     (even if step 2 failed: logged, not thrown)
+```
+
+- Services depend on the abstract **`EventPublisher`**, not on Kafka. `EventsModule` (global) picks `KafkaEventPublisher` when `KAFKA_BROKERS` is set, else `NoopEventPublisher`. Unit tests inject a jest mock.
+- **Key = product id**: all events of one product go to the same partition, so they stay in order.
+- The event is a versioned **fact** with a unique `eventId` (consumers use it to skip duplicates).
+- `client.emit()` returns a cold Observable: `lastValueFrom()` subscribes (sends) and waits for Kafka's ack.
+- **Why a Kafka error doesn't fail the request**: the product is already saved; a 500 would make the client retry and create a duplicate. The event is lost instead. The real fix is a **transactional outbox**.
+
+### Step 20. Consumer: `@EventPattern` in a hybrid app
+
+Files: [`product-events.controller.ts`](../src/products/product-events.controller.ts), [`main.ts`](../src/main.ts), [`kafka-topics.ts`](../src/events/kafka-topics.ts)
+
+```
+main.ts (only when KAFKA_BROKERS is set):
+   ensureKafkaTopics()            create product.created (3 partitions) if missing
+   app.connectMicroservice(kafka) same process now also consumes Kafka
+   app.startAllMicroservices()    Nest keeps asking Kafka for new messages
+      → message on product.created → ProductEventsController.handleProductCreated(event, context)
+```
+
+- **Hybrid app**: one process serves HTTP and consumes Kafka. In a real system the consumer would usually be another service; here it shows both sides in one log.
+- **`@Public()` on the consumer**: the global `JwtAuthGuard` also runs for Kafka handlers, and a Kafka message has no `Authorization` header.
+- **Topics are created at startup** (`ensureKafkaTopics`): on a fresh Kafka, the consumer otherwise subscribes before the topic exists and crashes with *This server does not host this topic-partition*.
+- On a fresh Kafka, the first second of logs may show `GroupCoordinator` / `InitProducerId` errors. Kafka is still loading its internal topics; KafkaJS retries on its own.
+
+Try it: `KAFKA_BROKERS=localhost:9092 npm run start:dev`, create a product as admin, and the log shows `Published product.created (key N)` then `Received product.created for product N ... from partition P, offset O`.
+
+Tests: [`products.service.spec.ts`](../src/products/products.service.spec.ts) (event sent with the right key and payload; Kafka down → still returns the product; DB error → nothing published), [`product-events.controller.spec.ts`](../src/products/product-events.controller.spec.ts), [`events.module.spec.ts`](../src/events/events.module.spec.ts) (which publisher for which env), [`env.validation.spec.ts`](../src/config/env.validation.spec.ts).
+
+---
+
 ## Check everything
 
 ```bash
 npm run lint
-npm test            # unit: 33 passed
+npm test            # unit: 40 passed
 npm run test:e2e    # e2e: 36 passed
 npm run build && ls dist/main.js
 ```

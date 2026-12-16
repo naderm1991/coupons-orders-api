@@ -8,6 +8,7 @@ import { APP_FILTER, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { AuthModule } from './auth/auth.module';
 import { validateEnv } from './config/env.validation';
 import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
+import { EventsModule } from './events/events.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ProductsModule } from './products/products.module';
 
@@ -22,6 +23,7 @@ import { ProductsModule } from './products/products.module';
       ignoreEnvFile: process.env.NODE_ENV === 'test',
     }),
     PrismaModule,
+    EventsModule, // EventPublisher for Kafka events (skipped when KAFKA_BROKERS is unset)
     AuthModule, // also registers the global guards (JwtAuthGuard, AdminGuard)
     ProductsModule,
   ],

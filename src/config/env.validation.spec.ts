@@ -16,6 +16,21 @@ describe('validateEnv', () => {
     );
   });
 
+  it('treats KAFKA_BROKERS as optional but checks its format', () => {
+    expect(
+      validateEnv({ ...good, KAFKA_BROKERS: 'localhost:9092' }),
+    ).toBeTruthy();
+    expect(
+      validateEnv({ ...good, KAFKA_BROKERS: 'k1:9092,k2:9092' }),
+    ).toBeTruthy();
+    expect(() => validateEnv({ ...good, KAFKA_BROKERS: 'localhost' })).toThrow(
+      /KAFKA_BROKERS/,
+    );
+    expect(() =>
+      validateEnv({ ...good, KAFKA_BROKERS: 'http://localhost:9092' }),
+    ).toThrow(/KAFKA_BROKERS/);
+  });
+
   it('refuses a missing DATABASE_URL', () => {
     expect(() => validateEnv({ ...good, DATABASE_URL: '' })).toThrow(
       /DATABASE_URL/,

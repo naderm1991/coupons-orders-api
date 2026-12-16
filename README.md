@@ -13,6 +13,7 @@ A backend for a small online shop, built with **NestJS + TypeScript**: products,
 | Validation | class-validator DTOs + a global `ValidationPipe` |
 | Responses | entity classes + `ClassSerializerInterceptor` |
 | Auth | JWT (`@nestjs/jwt`), bcrypt password hashes, global guards |
+| Events | Kafka (optional): `product.created` published with `@nestjs/microservices` `ClientKafka`, consumed with `@EventPattern` |
 | Docs | Swagger (OpenAPI) at `/docs`, with an "Authorize" button for the token |
 | Tests | Jest unit tests (services with a mocked Prisma); supertest e2e tests on a separate test database |
 
@@ -30,6 +31,22 @@ npx prisma migrate deploy     # create the tables
 npx prisma db seed            # create the first admin (ADMIN_EMAIL / ADMIN_PASSWORD)
 npm run start:dev             # try http://localhost:3000/api/v1/products · Swagger: http://localhost:3000/docs
 ```
+
+### With Kafka events (optional)
+
+```bash
+docker compose --profile kafka up -d                 # PostgreSQL + Kafka on localhost:9092
+KAFKA_BROKERS=localhost:9092 npm run start:dev       # or set KAFKA_BROKERS in .env
+```
+
+Create a product as admin (`POST /api/v1/products`) and the log shows both sides:
+
+```
+[KafkaEventPublisher] Published product.created (key 9)
+[ProductEventsController] Received product.created for product 9 "Kafka test mug" (1999 cents) from partition 2, offset 0
+```
+
+Without `KAFKA_BROKERS` the app runs exactly as before and events are skipped.
 
 ## Tests
 
@@ -73,6 +90,7 @@ Full request and response schemas: Swagger at `http://localhost:3000/docs`.
 - **Secure by default**: a global JWT guard protects every route; public ones are marked `@Public()`. A second global guard checks `@AdminOnly()` routes. **401** = no valid token, **403** = valid token but not an admin.
 - **Passwords**: bcrypt hashes (cost 10); the hash is excluded from every response. Login returns the same 401 message for an unknown email and a wrong password, and both take about the same time, so it doesn't reveal which emails are registered. The user is loaded on every request, so deleting a user or removing admin rights takes effect immediately.
 - **Config is checked at startup**: the app refuses to start without `DATABASE_URL` or with a `JWT_SECRET` shorter than 32 characters.
+- **Kafka events are optional and never break a request.** `POST /products` saves the product, then publishes `product.created` keyed by the product id (one product's events stay in order on one partition). If Kafka fails after the save, the API still returns 201 and logs the error: a 500 would make the client retry and create a duplicate product. The cost is a lost event; the fix is a transactional outbox (save the event in the same DB transaction, publish it from a worker). Without `KAFKA_BROKERS` a no-op publisher is used, so tests and local runs don't need Kafka. The API's own consumer (`ProductEventsController`) is in the same process (a NestJS hybrid app); in a real system it would usually be another service.
 - **E2e tests never touch development data**: they run against `coupons_orders_test`, which is rebuilt from the migrations before every run. `.env.test` overrides any `DATABASE_URL` already set in the shell, and a guard checks that the database name ends in `_test` **before** the reset and again before the tests.
 
 ## Roadmap

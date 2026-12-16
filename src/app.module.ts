@@ -6,6 +6,7 @@ import {
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { AuthModule } from './auth/auth.module';
+import { CouponsModule } from './coupons/coupons.module';
 import { validateEnv } from './config/env.validation';
 import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
 import { EventsModule } from './events/events.module';
@@ -26,6 +27,7 @@ import { ProductsModule } from './products/products.module';
     EventsModule, // EventPublisher for Kafka events (skipped when KAFKA_BROKERS is unset)
     AuthModule, // also registers the global guards (JwtAuthGuard, AdminGuard)
     ProductsModule,
+    CouponsModule,
   ],
   providers: [
     // Global pipe: validate every request body against its DTO.

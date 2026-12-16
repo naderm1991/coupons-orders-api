@@ -2,7 +2,7 @@
 
 A backend for a small online shop, built with **NestJS + TypeScript**: products, coupons and orders, with **race-safe coupon usage** inside database transactions.
 
-> **Status: work in progress.** Steps 1–2 of 7 are done (products API, auth). Coupons and orders are next; see the roadmap below.
+> **Status: work in progress.** Steps 1–3 of 7 are done (products API, auth, coupons). Orders are next; see the roadmap below.
 
 ## Stack
 

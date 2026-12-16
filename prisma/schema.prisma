@@ -30,3 +30,23 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 }
+
+// PERCENTAGE: value is a whole percent (1–100). FIXED: value is an amount in cents.
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+model Coupon {
+  id            Int          @id @default(autoincrement())
+  code          String       @unique @db.VarChar(50) // stored UPPERCASE, so "save10" and "SAVE10" are the same coupon
+  type          DiscountType
+  value         Int          // percent (PERCENTAGE) or cents (FIXED); CHECK constraints in the migration
+  minOrderCents Int          @default(0) // order subtotal must be at least this
+  usageLimit    Int?         // null = unlimited
+  usedCount     Int          @default(0) // raised by orders (step 4), in the same transaction as the order
+  expiresAt     DateTime?    // null = never expires
+  isActive      Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+}

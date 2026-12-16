@@ -1,9 +1,9 @@
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
-import { EventPublisher } from './event-publisher';
-import { EventsModule } from './events.module';
-import { KafkaEventPublisher } from './kafka-event-publisher';
-import { NoopEventPublisher } from './noop-event-publisher';
+import { EventPublisher } from '../../../src/events/event-publisher';
+import { EventsModule } from '../../../src/events/events.module';
+import { KafkaEventPublisher } from '../../../src/events/kafka-event-publisher';
+import { NoopEventPublisher } from '../../../src/events/noop-event-publisher';
 
 // Which publisher does the app get? Depends only on KAFKA_BROKERS.
 // compile() builds the providers without calling onModuleInit, so no Kafka connection is made.

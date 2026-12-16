@@ -1,6 +1,6 @@
 import { ArgumentsHost, HttpStatus } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PrismaExceptionFilter } from './prisma-exception.filter';
+import { PrismaExceptionFilter } from '../../../../src/common/filters/prisma-exception.filter';
 
 // Unit test: feed the filter a fake Prisma error and a fake HTTP response,
 // then check which status code and message it sends.

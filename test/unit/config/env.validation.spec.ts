@@ -1,4 +1,4 @@
-import { validateEnv } from './env.validation';
+import { validateEnv } from '../../../src/config/env.validation';
 
 describe('validateEnv', () => {
   const good = { DATABASE_URL: 'postgresql://x', JWT_SECRET: 'a'.repeat(32) };

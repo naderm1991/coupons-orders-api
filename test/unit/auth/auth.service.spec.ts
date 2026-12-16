@@ -4,8 +4,8 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { User } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
-import { UsersService } from '../users/users.service';
-import { AuthService } from './auth.service';
+import { UsersService } from '../../../src/users/users.service';
+import { AuthService } from '../../../src/auth/auth.service';
 
 // Unit test: AuthService with fake UsersService and JwtService (no database).
 describe('AuthService', () => {

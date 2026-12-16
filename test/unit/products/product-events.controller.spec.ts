@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { KafkaContext } from '@nestjs/microservices';
-import { ProductCreatedEvent } from '../events/product-created.event';
-import { ProductEventsController } from './product-events.controller';
+import { ProductCreatedEvent } from '../../../src/events/product-created.event';
+import { ProductEventsController } from '../../../src/products/product-events.controller';
 
 // Unit test for the Kafka consumer: call the handler like Nest would, with a fake context.
 describe('ProductEventsController', () => {

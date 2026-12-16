@@ -1,6 +1,6 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { AdminGuard } from './admin.guard';
+import { AdminGuard } from '../../../../src/auth/guards/admin.guard';
 
 describe('AdminGuard', () => {
   const contextFor = (user?: { isAdmin: boolean }) =>

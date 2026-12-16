@@ -1,9 +1,9 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Coupon, DiscountType } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
-import { CouponRejectedException } from './coupon-rejected.exception';
-import { CouponsService } from './coupons.service';
+import { PrismaService } from '../../../src/prisma/prisma.service';
+import { CouponRejectedException } from '../../../src/coupons/coupon-rejected.exception';
+import { CouponsService } from '../../../src/coupons/coupons.service';
 
 // Unit test: CouponsService with a fake Prisma. The rules have their own tests
 // (coupon-rules.spec.ts); here we check the glue: code normalising and error mapping.

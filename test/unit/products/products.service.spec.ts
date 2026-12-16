@@ -1,9 +1,9 @@
 import { Logger, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Prisma, Product } from '@prisma/client';
-import { EventPublisher } from '../events/event-publisher';
-import { PrismaService } from '../prisma/prisma.service';
-import { ProductsService } from './products.service';
+import { EventPublisher } from '../../../src/events/event-publisher';
+import { PrismaService } from '../../../src/prisma/prisma.service';
+import { ProductsService } from '../../../src/products/products.service';
 
 // Unit test: ProductsService alone, with a fake Prisma (no database).
 // Dependency injection makes this possible: the test gives Nest a fake

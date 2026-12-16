@@ -126,7 +126,9 @@ npm run start:dev     # http://localhost:3000/api/v1/products · Swagger: http:/
 
 ### Step 10. Unit tests (mocks)
 
-Example: [`products.service.spec.ts`](../src/products/products.service.spec.ts)
+Example: [`products.service.spec.ts`](../test/unit/products/products.service.spec.ts)
+
+- **Where they live:** `test/unit/`, in the same folders as `src/` (`src/coupons/coupons.service.ts` → `test/unit/coupons/coupons.service.spec.ts`). Nest's default is next to the code; a separate folder keeps `src/` to app code only. Jest finds them through `"roots": ["<rootDir>/test/unit"]` in `package.json`. E2e tests stay in `test/` (`*.e2e-spec.ts`).
 
 - The real `PrismaService` is swapped for a fake: `{ provide: PrismaService, useValue: prismaMock }`.
 - Fast (milliseconds), no database. Good for rules and edge cases.
@@ -245,7 +247,7 @@ npm run start:dev
 - [`tsconfig.build.json`](../tsconfig.build.json) excludes `prisma/`. Otherwise the build output moves to `dist/src/main.js` and `npm run start:prod` breaks.
 - In Swagger: `POST /auth/login` as admin → copy `accessToken` → **Authorize** → `POST /products` = 201. Without the token: 401. As a normal user: 403.
 
-Tests: [`auth.service.spec.ts`](../src/auth/auth.service.spec.ts), [`admin.guard.spec.ts`](../src/auth/guards/admin.guard.spec.ts), [`test/auth.e2e-spec.ts`](../test/auth.e2e-spec.ts), [`test/helpers.ts`](../test/helpers.ts) (`loginAs(app, { isAdmin })`).
+Tests: [`auth.service.spec.ts`](../test/unit/auth/auth.service.spec.ts), [`admin.guard.spec.ts`](../test/unit/auth/guards/admin.guard.spec.ts), [`test/auth.e2e-spec.ts`](../test/auth.e2e-spec.ts), [`test/helpers.ts`](../test/helpers.ts) (`loginAs(app, { isAdmin })`).
 
 ---
 
@@ -300,7 +302,7 @@ main.ts (only when KAFKA_BROKERS is set):
 
 Try it: `KAFKA_BROKERS=localhost:9092 npm run start:dev`, create a product as admin, and the log shows `Published product.created (key N)` then `Received product.created for product N ... from partition P, offset O`.
 
-Tests: [`products.service.spec.ts`](../src/products/products.service.spec.ts) (event sent with the right key and payload; Kafka down → still returns the product; DB error → nothing published), [`product-events.controller.spec.ts`](../src/products/product-events.controller.spec.ts), [`events.module.spec.ts`](../src/events/events.module.spec.ts) (which publisher for which env), [`env.validation.spec.ts`](../src/config/env.validation.spec.ts).
+Tests: [`products.service.spec.ts`](../test/unit/products/products.service.spec.ts) (event sent with the right key and payload; Kafka down → still returns the product; DB error → nothing published), [`product-events.controller.spec.ts`](../test/unit/products/product-events.controller.spec.ts), [`events.module.spec.ts`](../test/unit/events/events.module.spec.ts) (which publisher for which env), [`env.validation.spec.ts`](../test/unit/config/env.validation.spec.ts).
 
 ---
 

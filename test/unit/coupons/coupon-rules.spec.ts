@@ -4,7 +4,7 @@ import {
   CouponForRules,
   couponDefinitionProblems,
   discountFor,
-} from './coupon-rules';
+} from '../../../src/coupons/coupon-rules';
 
 // Pure-function tests: no Nest, no database, no mocks. A fixed "now" makes expiry exact.
 describe('coupon rules', () => {

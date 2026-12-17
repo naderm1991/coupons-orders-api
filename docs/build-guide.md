@@ -220,6 +220,7 @@ Files: [`auth.service.ts`](../src/auth/auth.service.ts), [`auth.controller.ts`](
 - Emails are trimmed and lowercased in register **and** login.
 - Login gives the **same 401 message** for an unknown email and a wrong password, and compares against a dummy hash so both take the same time: no hint which emails exist.
 - The token holds only `{ sub: userId }`. Anyone can read a JWT; only the server can sign one.
+- **Rate limit** on login and register: `npm i @nestjs/throttler@6.4.0`, `ThrottlerModule` in [`auth.module.ts`](../src/auth/auth.module.ts), `@UseGuards(ThrottlerGuard)` on the two routes. 5 per minute per IP (`AUTH_RATE_LIMIT`), then **429**. Test: [`test/rate-limit.e2e-spec.ts`](../test/rate-limit.e2e-spec.ts).
 
 ### Step 16. Guards: secure by default
 

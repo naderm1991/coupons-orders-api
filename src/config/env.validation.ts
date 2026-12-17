@@ -25,6 +25,16 @@ export function validateEnv(env: Record<string, unknown>) {
     );
   }
 
+  const rateLimit = env.AUTH_RATE_LIMIT;
+  if (
+    rateLimit !== undefined &&
+    !(Number.isInteger(Number(rateLimit)) && Number(rateLimit) > 0)
+  ) {
+    errors.push(
+      'AUTH_RATE_LIMIT must be a positive whole number (requests per minute)',
+    );
+  }
+
   if (errors.length) {
     throw new Error(`Invalid environment:\n- ${errors.join('\n- ')}`);
   }

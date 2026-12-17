@@ -1,4 +1,11 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -6,8 +13,10 @@ import {
   ApiCreatedResponse,
   ApiOkResponse,
   ApiTags,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { User } from '@prisma/client';
 import { UserEntity } from '../users/entities/user.entity';
 import { AuthService } from './auth.service';
@@ -23,6 +32,8 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Public()
+  @UseGuards(ThrottlerGuard) // max AUTH_RATE_LIMIT requests per minute per IP → else 429
+  @ApiTooManyRequestsResponse({ description: 'Too many attempts' })
   @Post('register')
   @ApiCreatedResponse({ type: UserEntity })
   @ApiBadRequestResponse({
@@ -34,6 +45,8 @@ export class AuthController {
   }
 
   @Public()
+  @UseGuards(ThrottlerGuard) // brute-force protection: same limit, counted separately
+  @ApiTooManyRequestsResponse({ description: 'Too many attempts' })
   @Post('login')
   @HttpCode(200) // a login creates nothing, so 200 (Nest's default for POST is 201)
   @ApiOkResponse({ type: AccessTokenDto })

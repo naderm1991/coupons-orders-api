@@ -20,6 +20,7 @@ describe('AuthService', () => {
     email: 'jane@example.com',
     passwordHash: await bcrypt.hash(password, 4), // low cost: fast tests
     isAdmin: false,
+    newProductsSeenAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   });

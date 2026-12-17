@@ -4,6 +4,7 @@ import { Partitioners } from 'kafkajs';
 // Topic names in one place, so the producer and the consumer can't drift apart.
 export const TOPICS = {
   productCreated: 'product.created',
+  orderCreated: 'order.created',
 } as const;
 
 // Shared Kafka settings for both sides:

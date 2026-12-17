@@ -22,17 +22,23 @@ model Product {
   updatedAt  DateTime @updatedAt
 
   orderItems OrderItem[]
+
+  @@index([createdAt]) // "new products since X" counts and lists by creation time
 }
 
 model User {
-  id           Int      @id @default(autoincrement())
-  email        String   @unique @db.VarChar(255) // stored lowercase; unique → duplicate is a 409
-  passwordHash String // bcrypt hash, never the password itself; never returned by the API
-  isAdmin      Boolean  @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                Int       @id @default(autoincrement())
+  email             String    @unique @db.VarChar(255) // stored lowercase; unique → duplicate is a 409
+  passwordHash      String // bcrypt hash, never the password itself; never returned by the API
+  isAdmin           Boolean   @default(false)
+  // "You have N new products" = in-stock products created after this moment.
+  // null = never opened New Arrivals: count from when the account was created.
+  newProductsSeenAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
-  orders Order[]
+  orders        Order[]
+  notifications Notification[]
 }
 
 // PERCENTAGE: value is a whole percent (1–100). FIXED: value is an amount in cents.
@@ -89,4 +95,28 @@ model OrderItem {
 
   @@unique([orderId, productId]) // one line per product in an order
   @@index([productId])
+}
+
+enum NotificationType {
+  ORDER_CONFIRMED
+}
+
+// Personal in-app notifications, written by Kafka consumers
+// (OrderEventsController on order.created → "Order #42 confirmed ...").
+// "You have N new products" is NOT stored here: it is counted on read (User.newProductsSeenAt).
+model Notification {
+  id        Int              @id @default(autoincrement())
+  userId    Int
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  eventId   String           @db.VarChar(36) // the Kafka event that caused it
+  orderId   Int? // plain id, no foreign key: in a real system notifications live in another service's database
+  message   String           @db.VarChar(300)
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  // Idempotency: Kafka delivers at least once. The same event for the same user
+  // can only be stored once, so a redelivered message creates nothing new.
+  @@unique([userId, eventId])
+  @@index([userId, createdAt])
 }

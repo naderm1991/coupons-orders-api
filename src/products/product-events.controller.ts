@@ -32,8 +32,11 @@ export class ProductEventsController {
         `from partition ${context.getPartition()}, offset ${context.getMessage().offset}`,
     );
 
-    // Real-world work would go here: update a search index, warm a cache,
-    // notify subscribers... Keep it idempotent (skip an eventId you've seen):
-    // Kafka delivers at least once, so the same event can arrive twice.
+    // Real-world work would go here: update a search index, warm a cache...
+    // Keep it idempotent (skip an eventId you've seen): Kafka delivers at least once.
+    //
+    // Not here on purpose: "You have N new products". Writing one notification per customer
+    // per product would be 100,000 rows per product; instead it is counted when the customer
+    // asks (NotificationsService.newProductsSummary). See docs/kafka-consumer-notifications.md.
   }
 }

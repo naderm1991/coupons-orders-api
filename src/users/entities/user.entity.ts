@@ -18,6 +18,13 @@ export class UserEntity implements User {
   @ApiProperty({ example: false })
   isAdmin: boolean;
 
+  @ApiProperty({
+    nullable: true,
+    type: Date,
+    description: 'Last time the user opened New Arrivals (null = never)',
+  })
+  newProductsSeenAt: Date | null;
+
   @ApiProperty()
   createdAt: Date;
 

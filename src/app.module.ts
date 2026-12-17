@@ -10,6 +10,7 @@ import { CouponsModule } from './coupons/coupons.module';
 import { validateEnv } from './config/env.validation';
 import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
 import { EventsModule } from './events/events.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { OrdersModule } from './orders/orders.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ProductsModule } from './products/products.module';
@@ -30,6 +31,7 @@ import { ProductsModule } from './products/products.module';
     ProductsModule,
     CouponsModule,
     OrdersModule,
+    NotificationsModule, // GET /notifications (+ /new-products); order notifications come from the order.created consumer
   ],
   providers: [
     // Global pipe: validate every request body against its DTO.

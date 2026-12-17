@@ -1,8 +1,9 @@
-import { NotFoundException } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Coupon, DiscountType, Product } from '@prisma/client';
 import { CouponRejectedException } from '../../../src/coupons/coupon-rejected.exception';
 import { CouponsService } from '../../../src/coupons/coupons.service';
+import { EventPublisher } from '../../../src/events/event-publisher';
 import { OrderRejectedException } from '../../../src/orders/order-rejected.exception';
 import { OrdersService } from '../../../src/orders/orders.service';
 import { PrismaService } from '../../../src/prisma/prisma.service';
@@ -24,6 +25,8 @@ describe('OrdersService', () => {
     order: { findMany: jest.fn(), findFirst: jest.fn() },
   };
   const couponsMock = { findByCode: jest.fn(), claimUse: jest.fn() };
+  // Fake publisher: lets tests check the order.created event, without Kafka.
+  const eventsMock = { publish: jest.fn() };
 
   const product = (id: number, priceCents: number, stock: number): Product => ({
     id,
@@ -51,7 +54,15 @@ describe('OrdersService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     tx.product.findMany.mockReset();
-    tx.order.create.mockReset().mockImplementation(({ data }) => data);
+    // The saved order: what was written, plus the columns Postgres fills in.
+    tx.order.create.mockReset().mockImplementation(({ data }) => ({
+      id: 42,
+      currency: 'USD',
+      createdAt: now,
+      ...data,
+      items: data.items.create,
+    }));
+    eventsMock.publish.mockReset().mockResolvedValue(undefined);
     tx.$executeRaw.mockReset().mockResolvedValue(1); // every stock UPDATE matches 1 row
     couponsMock.findByCode.mockReset();
     couponsMock.claimUse.mockReset().mockResolvedValue(true);
@@ -61,6 +72,7 @@ describe('OrdersService', () => {
         OrdersService,
         { provide: PrismaService, useValue: prismaMock },
         { provide: CouponsService, useValue: couponsMock },
+        { provide: EventPublisher, useValue: eventsMock },
       ],
     }).compile();
     service = moduleRef.get(OrdersService);
@@ -220,5 +232,69 @@ describe('OrdersService', () => {
         orderBy: { id: 'desc' },
       }),
     );
+  });
+
+  describe('order.created event', () => {
+    const placeOrder = () => {
+      tx.product.findMany.mockResolvedValue([product(1, 1000, 5)]);
+      couponsMock.findByCode.mockResolvedValue(save10);
+      return service.create(
+        7,
+        { items: [{ productId: 1, quantity: 3 }], couponCode: 'SAVE10' },
+        now,
+      );
+    };
+
+    it('is published after the commit, keyed by order id, with the buyer and amounts', async () => {
+      await placeOrder();
+
+      expect(eventsMock.publish).toHaveBeenCalledTimes(1);
+      const [topic, key, event] = eventsMock.publish.mock.calls[0];
+      expect(topic).toBe('order.created');
+      expect(key).toBe('42');
+      expect(event).toMatchObject({
+        eventType: 'order.created',
+        version: 1,
+        eventId: expect.any(String),
+        data: {
+          id: 42,
+          userId: 7,
+          couponCode: 'SAVE10',
+          subtotalCents: 3000,
+          discountCents: 300,
+          totalCents: 2700,
+          itemCount: 3,
+          items: [{ productId: 1, quantity: 3, lineTotalCents: 3000 }],
+        },
+      });
+      // Published only once the transaction has finished.
+      expect(eventsMock.publish.mock.invocationCallOrder[0]).toBeGreaterThan(
+        tx.order.create.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('Kafka down → the order is still returned (no 500, no retried duplicate order)', async () => {
+      const logError = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      eventsMock.publish.mockRejectedValue(new Error('broker down'));
+
+      await expect(placeOrder()).resolves.toMatchObject({ id: 42 });
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Order 42 saved, but publishing order.created failed',
+        ),
+      );
+      logError.mockRestore();
+    });
+
+    it('a rejected order (rolled back) publishes nothing', async () => {
+      tx.product.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.create(7, { items: [{ productId: 9, quantity: 1 }] }, now),
+      ).rejects.toThrow(NotFoundException);
+      expect(eventsMock.publish).not.toHaveBeenCalled();
+    });
   });
 });

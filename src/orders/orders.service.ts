@@ -1,8 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CouponRejectedException } from '../coupons/coupon-rejected.exception';
 import { checkCoupon } from '../coupons/coupon-rules';
 import { CouponsService } from '../coupons/coupons.service';
+import { EventPublisher } from '../events/event-publisher';
+import { TOPICS } from '../events/kafka.config';
+import { orderCreatedEvent } from '../events/order-created.event';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { OrderWithItems } from './entities/order.entity';
@@ -13,9 +16,12 @@ import { OrderRejectedException } from './order-rejected.exception';
 // database transaction: if any step throws, Postgres rolls back all of it (stock, coupon use, order).
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly coupons: CouponsService,
+    private readonly events: EventPublisher,
   ) {}
 
   // Steps (all inside the transaction):
@@ -25,6 +31,7 @@ export class OrdersService {
   //  4. take the stock               → conditional UPDATE per product, in productId order
   //  5. take one coupon use          → conditional UPDATE (CouponsService.claimUse)
   //  6. save the order + its lines   → snapshot of names, prices and amounts
+  // Then, AFTER the commit: publish order.created (the buyer's confirmation is sent from it).
   //
   // Race safety comes from steps 4 and 5, not from the reads in 1–3: two orders can both
   // read "1 left", but only one conditional UPDATE matches; the other gets 0 rows and a 422.
@@ -35,7 +42,7 @@ export class OrdersService {
     dto: CreateOrderDto,
     now = new Date(),
   ): Promise<OrderWithItems> {
-    return this.prisma.$transaction(async (tx) => {
+    const order = await this.prisma.$transaction(async (tx) => {
       const products = await tx.product.findMany({
         where: { id: { in: dto.items.map((item) => item.productId) } },
       });
@@ -91,6 +98,28 @@ export class OrdersService {
         include: { items: { orderBy: { productId: 'asc' } } },
       });
     });
+
+    await this.publishOrderCreated(order);
+    return order;
+  }
+
+  // Published only after the transaction commits: an event sent from inside it would
+  // announce an order that a later rollback could still undo.
+  // The order is already saved, so a Kafka failure is logged, not thrown: a 500 would make
+  // the client retry and place a second order. Trade-off: that event (and the buyer's
+  // confirmation) is lost; the fix is a transactional outbox (see ProductsService.create).
+  private async publishOrderCreated(order: OrderWithItems): Promise<void> {
+    try {
+      await this.events.publish(
+        TOPICS.orderCreated,
+        String(order.id), // key: all events of one order land on one partition, in order
+        orderCreatedEvent(order),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Order ${order.id} saved, but publishing ${TOPICS.orderCreated} failed: ${(error as Error).message}`,
+      );
+    }
   }
 
   // Newest first. Only the caller's own orders.

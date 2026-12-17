@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Customer Notifications</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --text: #1f2328; --muted: #59636e; --border: #e3e3df;
+    --accent: #2f6feb; --accent-soft: #e8f0fe; --ok: #1a7f37; --ok-soft: #e6f4ea;
+    --warn: #9a6700; --warn-soft: #fff4d6; --code-bg: #f1f1ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1115; --card: #171a21; --text: #e6e8eb; --muted: #9aa4b2; --border: #2a2f3a;
+      --accent: #6ea8ff; --accent-soft: #1c2a44; --ok: #4ac26b; --ok-soft: #15301f;
+      --warn: #d8a733; --warn-soft: #33290f; --code-bg: #1f232c;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1115; --card: #171a21; --text: #e6e8eb; --muted: #9aa4b2; --border: #2a2f3a;
+    --accent: #6ea8ff; --accent-soft: #1c2a44; --ok: #4ac26b; --ok-soft: #15301f;
+    --warn: #d8a733; --warn-soft: #33290f; --code-bg: #1f232c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  }
+  main { max-width: 1120px; margin: 0 auto; padding: 40px 16px 80px; }
+  header h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 8px; }
+  header p { color: var(--muted); margin: 0; font-size: 1.05rem; }
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 20px; }
+  .bubble { padding: 12px 16px; border-radius: 10px; font-weight: 500; }
+  .bubble small { display: block; font-weight: 400; color: var(--muted); margin-top: 2px; }
+  .bubble.personal { background: var(--ok-soft); border-left: 4px solid var(--ok); }
+  .bubble.broadcast { background: var(--accent-soft); border-left: 4px solid var(--accent); }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 8px; }
+  nav a {
+    text-decoration: none; color: var(--text); font-size: .9rem; border: 1px solid var(--border);
+    background: var(--card); padding: 6px 12px; border-radius: 999px;
+  }
+  nav a:hover { border-color: var(--accent); color: var(--accent); }
+  .part { margin: 40px 0 0; font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  section {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 24px; margin-top: 16px;
+  }
+  section h2 { margin: 0 0 4px; font-size: 1.3rem; display: flex; align-items: center; gap: 10px; }
+  .num {
+    display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
+    background: var(--accent); color: #fff; font-size: .85rem; flex: none;
+  }
+  section > p.lead { color: var(--muted); margin: 0 0 16px; }
+  .diagram { overflow-x: auto; padding: 8px 0; text-align: center; }
+  .diagram .mermaid { margin: 0; background: transparent; }
+  .diagram svg { height: auto; }
+  .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 16px; }
+  .note { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: .93rem; }
+  .note b { display: block; margin-bottom: 2px; }
+  .note.ok { background: var(--ok-soft); border-color: transparent; }
+  .note.warn { background: var(--warn-soft); border-color: transparent; }
+  table { width: 100%; border-collapse: collapse; font-size: .93rem; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .table-wrap { overflow-x: auto; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em;
+    background: var(--code-bg); padding: 1px 6px; border-radius: 5px;
+  }
+  .files { margin: 0; padding-left: 18px; color: var(--muted); font-size: .92rem; }
+  .files code { color: var(--text); }
+  footer { color: var(--muted); font-size: .85rem; margin-top: 32px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Customer notifications</h1>
+    <p>coupons-orders-api: two kinds of notification, built in opposite ways on purpose.</p>
+    <div class="pair">
+      <div class="bubble personal">Order #42 confirmed: 3 items, total $89.99. You saved $9.99 with SAVE10.
+        <small>Personal · one buyer · written by a Kafka consumer</small></div>
+      <div class="bubble broadcast">You have 5 new products
+        <small>Broadcast · every customer · counted when they look, nothing stored</small></div>
+    </div>
+  </header>
+
+  <nav>
+    <a href="#overview">1. Overview</a>
+    <a href="#order-flow">2. Order confirmation</a>
+    <a href="#after-commit">3. Publish after commit</a>
+    <a href="#idempotency">4. Duplicate delivery</a>
+    <a href="#new-products">5. New products counter</a>
+    <a href="#write-vs-read">6. Write vs read</a>
+    <a href="#tables">7. Tables</a>
+  </nav>
+
+  <section id="overview">
+    <h2><span class="num">1</span>Overview</h2>
+    <p class="lead">Personal message → write it when the event happens. Broadcast message → compute it when someone looks.</p>
+    <div class="diagram"><pre class="mermaid">
+flowchart TD
+    subgraph P["Personal: order confirmation"]
+      B([👤 Buyer]) -->|"POST /orders"| OS[OrdersService]
+      OS -->|"publish order.created"| K{{Kafka}}
+      K -->|"@EventPattern"| OC[OrderEventsController]
+      OC -->|"INSERT 1 row"| N[(Notification)]
+      B2([👤 Buyer]) -->|"GET /notifications"| N
+    end
+
+    subgraph R["Broadcast: new products"]
+      A([👤 Admin]) -->|"POST /products"| PR[(Product)]
+      C([👤 Any customer]) -->|"GET /notifications/new-products"| Q["COUNT products<br/>created after newProductsSeenAt<br/>AND stock > 0"]
+      Q --> PR
+      C -->|"POST .../seen"| U["newProductsSeenAt = now"]
+    end
+
+    classDef kafka fill:#fff4d6,stroke:#9a6700,color:#1f2328
+    classDef cons fill:#e6f4ea,stroke:#1a7f37,color:#1f2328
+    classDef read fill:#e8f0fe,stroke:#2f6feb,color:#1f2328
+    class K kafka
+    class OC cons
+    class Q,U read
+    </pre></div>
+    <div class="notes">
+      <div class="note ok"><b>Order confirmation: 1 row per order</b>Only the buyer gets it, and every row is different. Kafka keeps the order request fast and safe.</div>
+      <div class="note"><b>New products: 0 rows per product</b>The same message for everyone, so storing 100,000 copies is wasted work. A count on an indexed column is enough.</div>
+    </div>
+  </section>
+
+  <p class="part">Part 1 · Order confirmation (Kafka consumer)</p>
+
+  <section id="order-flow">
+    <h2><span class="num">2</span>Order confirmation, step by step</h2>
+    <p class="lead">The buyer gets 201 as soon as the order is saved. The confirmation follows a moment later.</p>
+    <div class="diagram"><pre class="mermaid">
+sequenceDiagram
+    autonumber
+    actor Buyer
+    participant API as OrdersService
+    participant DB as Postgres
+    participant K as Kafka
+    participant C as OrderEventsController
+
+    Buyer->>API: POST /orders
+    API->>DB: transaction: stock, coupon, order
+    DB-->>API: committed
+    API->>K: publish order.created (key = order id)
+    API-->>Buyer: 201 Created
+    Note over Buyer,API: Buyer is done
+
+    K->>C: deliver order.created
+    C->>DB: INSERT notification ON CONFLICT DO NOTHING
+    C-->>K: done → offset committed
+
+    Buyer->>API: GET /notifications
+    API->>DB: newest 50 for this user
+    API-->>Buyer: Order #35;42 confirmed …
+    </pre></div>
+  </section>
+
+  <section id="after-commit">
+    <h2><span class="num">3</span>Publish after the commit, never inside</h2>
+    <p class="lead">What <code>OrdersService.create()</code> does in each case.</p>
+    <div class="diagram"><pre class="mermaid">
+flowchart TD
+    S(["POST /orders"]) --> T["Transaction:<br/>take stock · take coupon use · save order"]
+    T --> OK{committed?}
+    OK -->|"no: out of stock,<br/>coupon used up, ..."| RB(["rollback → 404 / 422<br/>nothing published"])
+    OK -->|yes| PUB["publish order.created"]
+    PUB --> KOK{Kafka OK?}
+    KOK -->|yes| R1(["201 Created<br/>confirmation follows"])
+    KOK -->|no| LOG(["log the error, still 201<br/>(a 500 would make the client<br/>retry → a second order)"])
+
+    classDef bad fill:#fff4d6,stroke:#9a6700,color:#1f2328
+    classDef good fill:#e6f4ea,stroke:#1a7f37,color:#1f2328
+    class RB,LOG bad
+    class R1 good
+    </pre></div>
+    <div class="notes">
+      <div class="note"><b>Why not inside the transaction?</b>A rollback after the event was sent would confirm an order that doesn't exist.</div>
+      <div class="note warn"><b>Known trade-off</b>If Kafka is down right after the commit, that confirmation is lost. The fix is a transactional outbox: save the event in the same transaction, and have a worker publish it.</div>
+    </div>
+  </section>
+
+  <section id="idempotency">
+    <h2><span class="num">4</span>Duplicate delivery (idempotency)</h2>
+    <p class="lead">Kafka delivers <b>at least once</b>. A crash before the offset commit means the same message comes again.</p>
+    <div class="diagram"><pre class="mermaid">
+sequenceDiagram
+    participant K as Kafka
+    participant C as Consumer
+    participant DB as Postgres
+
+    K->>C: order.created (eventId = e-1)
+    C->>DB: INSERT (user 7, e-1)
+    DB-->>C: 1 row inserted
+    C--xK: 💥 crash before offset commit
+
+    Note over K,C: consumer restarts, offset was not moved
+
+    K->>C: order.created (eventId = e-1) again
+    C->>DB: INSERT (user 7, e-1) ON CONFLICT DO NOTHING
+    DB-->>C: 0 rows (unique userId + eventId)
+    C-->>K: "already sent, skipped" → offset committed
+    Note over C,DB: The buyer still has exactly 1 confirmation
+    </pre></div>
+  </section>
+
+  <p class="part">Part 2 · New products (no consumer)</p>
+
+  <section id="new-products">
+    <h2><span class="num">5</span>"You have N new products"</h2>
+    <p class="lead">One timestamp per customer. The count is computed when they ask.</p>
+    <div class="diagram"><pre class="mermaid">
+sequenceDiagram
+    actor Admin
+    actor Customer
+    participant API as NotificationsService
+    participant DB as Postgres
+
+    Note over Customer,DB: newProductsSeenAt = 10 Dec
+    Admin->>DB: POST /products × 5 (0 notification rows)
+
+    Customer->>API: GET /notifications/new-products
+    API->>DB: COUNT products WHERE createdAt > 10 Dec AND stock > 0
+    API-->>Customer: count 5 + newest 5 products
+
+    Customer->>API: POST /notifications/new-products/seen
+    API->>DB: newProductsSeenAt = now
+    Customer->>API: GET /notifications/new-products
+    API-->>Customer: count 0
+    </pre></div>
+    <div class="notes">
+      <div class="note"><b>Out of stock doesn't count</b>"New!" followed by "sold out" is a bad experience.</div>
+      <div class="note"><b>New customers start at 0</b><code>newProductsSeenAt</code> is null, so the count starts from account creation.</div>
+      <div class="note ok"><b>No duplicates possible</b>Nothing is written per product, so there's nothing to deduplicate and nothing goes stale.</div>
+    </div>
+  </section>
+
+  <section id="write-vs-read">
+    <h2><span class="num">6</span>Fan-out on write vs on read</h2>
+    <p class="lead">Why the new-products counter isn't a notification per product.</p>
+    <div class="diagram"><pre class="mermaid">
+flowchart TD
+    NP(["Admin creates 1 product<br/>100,000 customers"])
+    NP --> W["Fan-out on WRITE<br/>(first version)"]
+    NP --> RD["Fan-out on READ<br/>(now)"]
+    W --> W1["100,000 INSERTs<br/>per product"]
+    W1 --> W2["50 products a day<br/>= 5,000,000 rows a day<br/>+ 50 notifications per customer"]
+    RD --> R1["0 writes"]
+    R1 --> R2["1 COUNT on Product(createdAt)<br/>only when a customer opens the app"]
+
+    classDef bad fill:#fff4d6,stroke:#9a6700,color:#1f2328
+    classDef good fill:#e6f4ea,stroke:#1a7f37,color:#1f2328
+    class W1,W2 bad
+    class R1,R2 good
+    </pre></div>
+    <div class="table-wrap">
+      <table>
+        <tr><th></th><th>Personal (order confirmed)</th><th>Broadcast (new products)</th></tr>
+        <tr><td>Best built as</td><td>Fan-out on write</td><td>Fan-out on read</td></tr>
+        <tr><td>Rows per event</td><td>1</td><td>0</td></tr>
+        <tr><td>Needs Kafka?</td><td>Yes: keeps the order fast and independent</td><td>No: a plain query</td></tr>
+        <tr><td>Duplicate guard</td><td><code>@@unique([userId, eventId])</code></td><td>Not needed</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <section id="tables">
+    <h2><span class="num">7</span>Tables</h2>
+    <p class="lead">What the migration <code>20261217120000_add_notifications</code> adds.</p>
+    <div class="diagram"><pre class="mermaid">
+erDiagram
+    User ||--o{ Notification : "receives (ON DELETE CASCADE)"
+    User ||--o{ Order : places
+    Order ||..o{ Notification : "orderId, no FK"
+
+    User {
+        int id PK
+        string email
+        boolean isAdmin
+        datetime newProductsSeenAt "NEW · null = never looked"
+        datetime createdAt
+    }
+    Order {
+        int id PK
+        int userId FK
+        int totalCents
+        string couponCode
+    }
+    Notification {
+        int id PK
+        int userId FK
+        enum type "ORDER_CONFIRMED"
+        string eventId "UNIQUE with userId"
+        int orderId "nullable, no FK"
+        string message "snapshot text"
+        datetime readAt "null = unread"
+        datetime createdAt
+    }
+    Product {
+        int id PK
+        string name
+        int stock
+        datetime createdAt "NEW index"
+    }
+    </pre></div>
+  </section>
+
+  <section>
+    <h2>Files</h2>
+    <ul class="files">
+      <li><code>src/events/order-created.event.ts</code>: the <code>order.created</code> event</li>
+      <li><code>src/orders/orders.service.ts</code>: publishes it after the commit</li>
+      <li><code>src/orders/order-events.controller.ts</code>: the consumer (<code>@EventPattern</code>)</li>
+      <li><code>src/notifications/notifications.service.ts</code>: order confirmation and the new-products count</li>
+      <li><code>src/notifications/notifications.controller.ts</code>: <code>GET /notifications</code>, <code>GET /notifications/new-products</code>, <code>POST /notifications/new-products/seen</code></li>
+      <li><code>docs/kafka-consumer-notifications.md</code>: the full written explanation</li>
+    </ul>
+  </section>
+
+  <footer>Diagrams rendered with Mermaid. Open this file in any browser.</footer>
+</main>
+
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs';
+  const dark = document.documentElement.dataset.theme === 'dark' ||
+    (document.documentElement.dataset.theme !== 'light' &&
+     window.matchMedia('(prefers-color-scheme: dark)').matches);
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: dark ? 'dark' : 'default',
+    securityLevel: 'loose',
+    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif',
+    flowchart: { curve: 'basis', htmlLabels: true, useMaxWidth: true, nodeSpacing: 40, rankSpacing: 50 },
+    sequence: { mirrorActors: false, useMaxWidth: true, width: 130, actorMargin: 40, boxMargin: 8, messageFontSize: 15, noteFontSize: 14, actorFontSize: 15 },
+    er: { useMaxWidth: true },
+  });
+</script>
+</body>
+</html>

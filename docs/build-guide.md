@@ -305,6 +305,8 @@ main.ts (only when KAFKA_BROKERS is set):
 
 Try it: `KAFKA_BROKERS=localhost:9092 npm run start:dev`, create a product as admin, and the log shows `Published product.created (key N)` then `Received product.created for product N ... from partition P, offset O`.
 
+Then notifications: an `order.created` consumer that confirms the order to the buyer (idempotent), and a "You have N new products" counter built without Kafka (counted on read). Why each is built that way: [kafka-consumer-notifications.md](kafka-consumer-notifications.md).
+
 Tests: [`products.service.spec.ts`](../test/unit/products/products.service.spec.ts) (event sent with the right key and payload; Kafka down → still returns the product; DB error → nothing published), [`product-events.controller.spec.ts`](../test/unit/products/product-events.controller.spec.ts), [`events.module.spec.ts`](../test/unit/events/events.module.spec.ts) (which publisher for which env), [`env.validation.spec.ts`](../test/unit/config/env.validation.spec.ts).
 
 ## Part 7. Coupons
